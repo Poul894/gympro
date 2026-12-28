@@ -173,8 +173,8 @@ Object.assign(Local,{
       moves:$$?d.moves.filter(m=>own?m.day>=y:m.day===h||(c&&m.cash===c.id)).sort((a,b)=>a.at<b.at?1:-1):[],cash:$$?d.cash.filter(x=>own||!x.closed).sort((a,b)=>a.opened<b.opened?1:-1).slice(0,60):[],
       visits:d.visits.filter(v=>v.day>add(h,-60)).sort((a,b)=>a.at<b.at?1:-1),classes:d.classes.filter(c=>c.active!==false).sort((a,b)=>a.time<b.time?-1:1),books:d.books.filter(b=>b.day>=add(h,-30)&&b.day<=add(h,14)),staff:own?d.staff.map(({key,...s})=>s):[],
       machines:d.machines.filter(k=>k.active).map(k=>{const u=d.uses.filter(u=>u.machine===k.id).sort((a,b)=>b.started-a.started);return{...k,uses:u.filter(x=>x.day>lim).length,who:u.slice(0,8).map(x=>({name:d.members.find(m=>m.id===x.member)?.name||'',at:x.started,on:!x.ended&&n-x.started<27e5}))}}),ranking:this.rankOf(d,h),prev:this.rankOf(d,this.prevM())}},
-  adm_member(d,a){this.adm(d,a.p_token,['dueno','recepcion']);const p=a.p,ph=this.ph(p.phone);if((p.name||'').trim().length<2)return{error:'Escribí el nombre.'};if(ph.length<8||ph.length>15)return{error:'Revisá el número de celular.'};if(d.members.some(m=>m.phone===ph&&m.id!==a.p_id))return{error:'Ya hay un socio con ese celular.'};
-    const info={dni:p.dni,birth:p.birth,email:p.email,contact:p.contact,note:p.note};if(!a.p_id){const k=uid().slice(0,8),m={id:uid(),phone:ph,name:p.name.trim(),key:this.hash(k),profile:{},social:false,rank:false,expires:null,info,plan:p.plan,debt:0,status:'activo',created:iso()};d.members.push(m);return{id:m.id,key:k}}
+  adm_member(d,a){this.adm(d,a.p_token,['dueno','recepcion']);const p=a.p,ph=this.ph(p.phone);if((p.name||'').trim().length<2)return{error:'Escribí el nombre.'};if(ph.length<8||ph.length>15)return{error:'Revisá el número de celular.'};if(d.members.some(m=>m.phone===ph&&m.id!==a.p_id))return{error:'Ya hay un socio con ese celular.'};const dk=dniKey(p.dni);if(dk&&d.members.some(m=>m.id!==a.p_id&&dniKey(m.info?.dni)===dk))return{error:'Ya hay un socio con ese DNI.'};
+    const old=d.members.find(m=>m.id===a.p_id),info={dni:p.dni,birth:p.birth,email:p.email,contact:p.contact,note:p.note,consent:/^\d{4}-\d{2}-\d{2}$/.test(p.consent||'')?p.consent:old?.info?.consent};for(const k in info)if(info[k]==null||info[k]==='')delete info[k];if(!a.p_id){const k=uid().slice(0,8),m={id:uid(),phone:ph,name:p.name.trim(),key:this.hash(k),profile:{},social:false,rank:false,expires:null,info,plan:p.plan,debt:0,status:'activo',created:iso()};d.members.push(m);return{id:m.id,key:k}}
     const m=d.members.find(m=>m.id===a.p_id);Object.assign(m,{phone:ph,name:p.name.trim(),info,plan:p.plan});if('expires'in p)m.expires=p.expires;return{}},
   adm_status(d,a){this.adm(d,a.p_token,['dueno','recepcion']);const m=d.members.find(m=>m.id===a.p_id);m.status=a.p_status;m.left=a.p_status==='baja'?iso():null;if(m.left)d.books=d.books.filter(b=>b.member!==m.id||b.day<iso()||b.present);return{}},
   adm_key(d,a){this.adm(d,a.p_token,['dueno','recepcion']);const k=uid().slice(0,8);d.members.find(m=>m.id===a.p_id).key=this.hash(k);return{key:k}},
@@ -199,12 +199,20 @@ Object.assign(Local,{
   book(d,a){const m=this.who(d,a.p_token);if(a.p_on)return this.bk(d,a.p_class,m.id,a.p_day);d.books=d.books.filter(b=>!(b.class===a.p_class&&b.member===m.id&&b.day===a.p_day&&!b.present));return{}},
   adm_training(d,a){this.adm(d,a.p_token,['dueno','profe']);const m=d.members.find(m=>m.id===a.p_member),{weights,...profile}=m.profile||{};return{profile,sessions:d.sessions.filter(s=>s.member===m.id).map(({data:{weight,water,...s}})=>s).sort((a,b)=>a.start<b.start?1:-1).slice(0,40)}},
   /* Ingreso con QR y Mercado Pago, modo prueba */
-  adm_checkin(d,a){const w=this.adm(d,a.p_token,['dueno','recepcion','profe']),p=String(a.p_code||'').trim().split('.'),m=p.length===4&&p[0]==='GP1'?d.members.find(x=>x.id===p[1]):null;
-    if(!m||!m.qr||this.hash(m.qr+'.'+p[1]+'.'+p[2]).padStart(16,'0').slice(-16)!==p[3])return{state:'qr'};
-    if(Math.abs(Math.floor(Date.now()/3e4)-Number(p[2]))>10)return{state:'viejo',id:m.id,name:m.name};
+  adm_checkin(d,a){const w=this.adm(d,a.p_token,['dueno','recepcion','profe']),code=String(a.p_code||'').trim(),dn=/^DNI\.(\d{6,9})$/.exec(code),p=code.split('.');let m;
+    if(dn){const k=dniKey(dn[1]);m=d.members.find(x=>k&&dniKey(x.info?.dni)===k);if(!m)return{state:'nodni',dni:k}}
+    else{m=p.length===4&&p[0]==='GP1'?d.members.find(x=>x.id===p[1]):null;if(!m||!m.qr||this.hash(m.qr+'.'+p[1]+'.'+p[2]).padStart(16,'0').slice(-16)!==p[3])return{state:'qr'};
+    if(Math.abs(Math.floor(Date.now()/3e4)-Number(p[2]))>10)return{state:'viejo',id:m.id,name:m.name}}
     const h=iso(),$$=w.role!=='profe',l=d.plans.find(x=>x.id===m.plan),wk=d.visits.filter(v=>v.member===m.id&&v.day>=weekStart()).length;let st;
-    if(m.status==='baja')st='baja';else if(d.visits.some(v=>v.member===m.id&&v.day===h))st='ya';else if(!m.expires)st='sin';else if(m.expires<h)st='ven';else{st='ok';this.vis(d,m.id,w.who+' (QR)')}
+    if(m.status==='baja')st='baja';else if(d.visits.some(v=>v.member===m.id&&v.day===h))st='ya';else if(!m.expires)st='sin';else if(m.expires<h)st='ven';else{st='ok';this.vis(d,m.id,w.who+(dn?' (DNI)':' (QR)'))}
     return{state:st,id:m.id,name:m.name,plan:l?.name||null,week:l?.week||null,wk:wk+(st==='ok'?1:0),expires:$$?m.expires:null,debt:$$?m.debt:null}},
+  adm_import(d,a){this.adm(d,a.p_token,['dueno']);const R=Array.isArray(a.p_rows)?a.p_rows:[];if(R.length>500)return{error:'Importá de a 500 socios como máximo.'};const skip=[];let ok=0;
+    for(const[j,r]of R.entries()){const i=r.i??j+1,name=String(r.name||'').trim(),ph=this.ph(r.phone),dk=dniKey(r.dni),bad=e=>skip.push({i,name,error:e});
+      if(name.length<2||name.length>60){bad('Revisá el nombre.');continue}if(ph.length<8||ph.length>15){bad('Revisá el número de celular.');continue}if(d.members.some(m=>m.phone===ph)){bad('Ya hay un socio con ese celular.');continue}if(dk&&d.members.some(m=>dniKey(m.info?.dni)===dk)){bad('Ya hay un socio con ese DNI.');continue}
+      const dt=x=>x==null||x===''?null:/^\d{4}-\d{2}-\d{2}$/.test(x)?x:undefined,bi=dt(r.birth),ex=dt(r.expires),db=Math.max(0,Math.round(Number(r.debt)||0));if(bi===undefined||ex===undefined){bad('Revisá las fechas y montos de esa fila.');continue}
+      const info={dni:dk||undefined,birth:bi||undefined,email:r.email||undefined,note:r.note||undefined};for(const k in info)if(info[k]===undefined)delete info[k];
+      d.members.push({id:uid(),phone:ph,name,key:this.hash(uid()),profile:{},social:false,rank:false,expires:ex,info,plan:d.plans.some(p=>p.id===r.plan)?r.plan:null,debt:db,status:'activo',created:iso()});ok++}
+    return{ok,skip}},
   mpOrder(d,m,kind,pl,by){if(m.status==='baja')return{error:'Está dado de baja.'};if(kind==='saldo'){if(!(m.debt>0))return{error:'No tiene saldo pendiente.'};return this.mpPut(d,m,kind,null,m.debt,'Saldo pendiente',by)}
     const l=d.plans.find(p=>p.id===(pl||m.plan)&&p.active);if(!l)return{error:by==='Socio desde la app'?'Pedí en recepción que te asignen un plan.':'Primero hay que asignarle un plan.'};if(!(l.price>0))return{error:'Ese plan no tiene precio cargado.'};return this.mpPut(d,m,kind,l.id,l.price,l.name,by)},
   mpPut(d,m,kind,plan,amount,title,by){const o={id:uid(),member:m.id,kind,plan,amount,title,by,status:'nuevo',created:new Date().toISOString()};(d.mp??=[]).push(o);return{order:o.id,url:'https://gympro.invalid/pago-de-prueba/'+o.id,amount,title}},
@@ -495,16 +503,16 @@ const V={
 ini(){const h=iso(),mo=h.slice(0,7),L=live(),pm=addM(h,-1),pms=pm.slice(0,7),mi=sum(inn(L).filter(m=>m.day.slice(0,7)===mo)),mp=sum(inn(L).filter(m=>m.day.slice(0,7)===pms&&m.day<=pm)),me$=sum(outt(L).filter(m=>m.day.slice(0,7)===mo)),A=act$(),V0=pan.visits.filter(v=>v.day===h),ven=A.filter(m=>st(m)[0]==='ven').sort((a,b)=>a.expires<b.expires?1:-1),por=A.filter(m=>st(m)[0]==='por').sort((a,b)=>a.expires<b.expires?-1:1),aw=A.filter(isAway).sort((a,b)=>(a.last||a.created)<(b.last||b.created)?1:-1),de=A.filter(m=>m.debt>0),dow=new Date().getDay(),cl=pan.classes.filter(c=>c.dow.includes(dow)),bd=A.filter(m=>m.birth&&m.birth.slice(5)===h.slice(5)),box=openBox(),lim=(a,f,e,k)=>a.length?a.slice(0,5).map(f).join('')+(a.length>5?`<button class="ln" data-a="flt" data-v="${k}">Ver los ${a.length}</button>`:''):none(e),pc=mp?Math.round((mi-mp)/mp*100):null;
  return `<h1>${dayName(h)==='Hoy'?new Date().toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'long'}):''}</h1>
  <div class="kpis">${own()?kpi('Ingresos del mes',$$m(mi),pc==null?'Sin datos del mes pasado':`${pc>=0?'+':'−'}${Math.abs(pc)}% contra el mes pasado a esta fecha`,'caj')+kpi('Resultado del mes',$$m(mi-me$),'Ingresos menos gastos','rep'):''}${cash$()?kpi('Cobrado hoy',$$m(sum(inn(L).filter(m=>m.day===h))),box?'Caja abierta':'Caja cerrada','caj'):''}${kpi('Ingresaron hoy',V0.length,V0.length?'Último '+hm(V0[0].at):'Todavía nadie','rec')}${kpi('Socios activos',A.length,cash$()?A.filter(m=>['ok','por'].includes(st(m)[0])).length+' con la cuota al día':'','soc')}</div>
- <div class="g2">${cash$()?card('Cuotas vencidas',lim(ven,m=>rowM(m,wa(m,'due')+b('cobrar',m.id,'Cobrar','k'),st(m)[1]),'Nadie debe la cuota.','ven'))+card('Vencen en 7 días',lim(por,m=>rowM(m,wa(m,'soon')+b('cobrar',m.id,'Cobrar','k'),st(m)[1]),'Ninguna esta semana.','por')):''}
- ${card('Dejaron de venir',lim(aw,m=>rowM(m,cash$()?wa(m,'away'):'',m.last?'Última vez hace '+diff(h,m.last)+' días':'Nunca vino desde el alta'),`Nadie falta hace ${away()} días o más.`,'away'))}
- ${cash$()&&de.length?card('Con saldo pendiente',lim(de,m=>rowM(m,wa(m,'debt')+b('saldo',m.id,'Cobrar','k'),'Debe '+$$m(m.debt)),'','deb')):''}
+ <div class="g2">${cash$()?card('Cuotas vencidas',lim(ven,m=>rowM(m,wa(m,'due')+b('cobrar',m.id,'Cobrar','k'),st(m)[1]),'Nadie debe la cuota.','ven'),ven.length>1?b('waAll','due','Avisar a todos'):'')+card('Vencen en 7 días',lim(por,m=>rowM(m,wa(m,'soon')+b('cobrar',m.id,'Cobrar','k'),st(m)[1]),'Ninguna esta semana.','por'),por.length>1?b('waAll','soon','Avisar a todos'):''):''}
+ ${card('Dejaron de venir',lim(aw,m=>rowM(m,cash$()?wa(m,'away'):'',m.last?'Última vez hace '+diff(h,m.last)+' días':'Nunca vino desde el alta'),`Nadie falta hace ${away()} días o más.`,'away'),cash$()&&aw.length>1?b('waAll','away','Avisar a todos'):'')}
+ ${cash$()&&de.length?card('Con saldo pendiente',lim(de,m=>rowM(m,wa(m,'debt')+b('saldo',m.id,'Cobrar','k'),'Debe '+$$m(m.debt)),'','deb'),de.length>1?b('waAll','debt','Avisar a todos'):''):''}
  ${card('Clases de hoy',cl.length?cl.map(c=>{const n=pan.books.filter(x=>x.class===c.id&&x.day===h).length;return `<div class="li"><span><b>${c.time} ${esc(c.name)}</b><br><span class="m s">${esc(c.coach||'')}</span></span><span>${n} de ${c.cap}</span></div>`}).join(''):none('Hoy no hay clases cargadas.'),b('adm','cla','Ver clases'))}
  ${bd.length?card('Cumplen años hoy',bd.map(m=>rowM(m,'','')).join('')):''}</div>`},
 
 rec(){return `<div class="row sb wr"><h1>Recepción</h1>${b('adm','acc','Ingreso con QR','k')}</div><label>Buscar por nombre, celular o DNI<input id="rec" data-q autocomplete="off" value="${esc(aq.rec)}"></label><div id="recR">${R.rec()}</div>
  ${card('Ingresaron hoy',(a=>a.length?a.map(v=>{const m=mem(v.member);return m?rowM(m,(cash$()?pill(m):'')+b('sacar',m.id,'Deshacer'),hm(v.at)+(v.by==='App'?', desde la app':/\(QR\)$/.test(v.by||'')?', con QR':'')):''}).join(''):none('Todavía no ingresó nadie.'))(pan.visits.filter(v=>v.day===iso())))}`},
 
-soc(){const A=act$(),n=k=>FL[k][1]?pan.members.filter(FL[k][1]).length:0;return `<div class="row sb wr"><h1>Socios</h1><span class="row">${cash$()?b('copiar','soc','Copiar para Excel')+b('alta','','Nuevo socio','k'):''}</span></div>
+soc(){const A=act$(),n=k=>FL[k][1]?pan.members.filter(FL[k][1]).length:0;return `<div class="row sb wr"><h1>Socios</h1><span class="row">${cash$()?b('copiar','soc','Copiar para Excel')+b('dniAlta','','Escanear DNI')+(own()?b('importar','','Importar de Excel'):'')+b('alta','','Nuevo socio','k'):''}</span></div>
  ${pan.code?`<p class="m">Para entrar a la app usan el código <b style="color:var(--t)">${esc(pan.code)}</b>.</p>`:''}<label>Buscar por nombre, celular o DNI<input id="soc" data-q autocomplete="off" value="${esc(aq.soc)}"></label>
  <div class="row wr">${Object.entries(FL).filter(([k])=>cash$()||['act','away','baja'].includes(k)).map(([k,[t]])=>`<button class="chip" data-a="flt" data-v="${k}" aria-pressed="${aflt===k}">${t} ${n(k)}</button>`).join('')}</div><div id="socR">${R.soc()}</div>`},
 
@@ -549,7 +557,7 @@ cfg(){const c=pan.cfg,br=pan.brand;return `<h1>Configuración</h1><div class="g2
   ${card('Avisos',`<p class="m" style="margin:8px 0">Avisar cuando alguien falta ${away()} días. Los mensajes de WhatsApp se abren escritos y los mandás vos.</p>${b('avisos','','Editar mensajes')}`)}</div>`}
 };
 const FL={act:['Activos',m=>m.status!=='baja'],ok:['Al día',m=>st(m)[0]==='ok'],por:['Por vencer',m=>st(m)[0]==='por'],ven:['Vencidos',m=>st(m)[0]==='ven'],sin:['Sin cuota',m=>st(m)[0]==='sin'],deb:['Con saldo',m=>m.status!=='baja'&&m.debt>0],away:['Dejaron de venir',isAway],baja:['Bajas',m=>m.status==='baja']};
-const find=(q,a)=>{const n=norm(q).trim(),g=n.replace(/\D/g,'');return n?a.filter(m=>norm(m.name).includes(n)||(g.length>2&&(m.phone.includes(g)||(m.dni||'').replace(/\D/g,'').includes(g)))):a};
+const find=(q,a)=>{const d=String(q||'').length>20&&dniParse(q);if(d)return a.filter(m=>dniKey(m.dni)===d.dni);const n=norm(q).trim(),g=n.replace(/\D/g,'');return n?a.filter(m=>norm(m.name).includes(n)||(g.length>2&&(m.phone.includes(g)||(m.dni||'').replace(/\D/g,'').includes(g)))):a};
 const R={
  soc(){const a=find(aq.soc,pan.members.filter(FL[aflt][1]));return a.length?`<div class="card tb">${a.slice(0,200).map(m=>`<button class="tr" data-a="ficha" data-v="${m.id}"><span><b>${esc(m.name)}</b><span class="m s">${esc(plan(m.plan)?.name||'Sin plan')}</span></span><span class="m s">${m.last?'Vino '+dayName(m.last).toLowerCase():'Nunca vino'}<br>${m.month} ${m.month===1?'día':'días'} este mes</span><span style="text-align:right">${pill(m)}${m.debt>0?`<br><span class="s" style="color:#FF9B93">Debe ${$$m(m.debt)}</span>`:''}</span></button>`).join('')}</div>${a.length>200?'<p class="m">Se muestran 200. Buscá por nombre para ver el resto.</p>':''}`:none('No hay socios con ese criterio.')},
  rec(){if(norm(aq.rec).trim().length<2)return '';const a=find(aq.rec,pan.members).slice(0,6);return a.length?a.map(m=>{const[k,t,c]=st(m),came=pan.visits.some(v=>v.member===m.id&&v.day===iso()),pl=plan(m.plan),full=pl?.week&&m.wk>=pl.week&&!came;return `<section class="card" style="border-left:8px solid ${c}"><div class="row sb wr"><button class="nm" data-a="ficha" data-v="${m.id}"><h2>${esc(m.name)}</h2></button>${pill(m)}</div>${m.debt>0?`<p class="err">Debe ${$$m(m.debt)}</p>`:''}${full?`<p style="color:#F5C52B;font-weight:600">Ya vino ${m.wk} veces esta semana. Su plan es de ${pl.week}.</p>`:''}<div class="row wr" style="margin-top:12px">${k==='baja'?'':came?'<b style="color:#7BDC93">Ingreso registrado</b>':b('entra',m.id,'Dar ingreso','k')}${cash$()?b('cobrar',m.id,'Cobrar cuota',['ven','sin','baja'].includes(k)?'k':'o k'):''}</div></section>`}).join(''):none('No encontramos a nadie.')+(cash$()?`<div style="margin-top:10px">${b('alta','','Nuevo socio','k')}</div>`:'')}
@@ -581,8 +589,7 @@ Object.assign(A,{
  cobrar,saldo(v){const m=mem(v);form('Cobrar saldo',[{k:'amount',l:'Importe',m:1,v:m.debt},{k:'method',l:'Medio de pago',t:'sel',v:'Efectivo',o:METH}],x=>go$('adm_debt',{p_member:v,p_amount:x.amount,p_method:x.method},'Saldo cobrado.'),{top:`<p>${esc(m.name)} debe ${$$m(m.debt)}.</p>`,extra:pan.cfg.mp||!NUBE.url?'<button type="button" class="btn o" data-do="mp">Mandarle un link de Mercado Pago por el total</button>':'',do(k){if(k==='mp'){closeSheet();mpLink(v,'saldo')}}})},
  cobrarA(){pickM('¿A quién le cobrás?',pan.members,cobrar)},
  entra(v){quick('adm_visit',{p_member:v,p_on:true},mem(v).name.split(' ')[0]+' ingresó.')},sacar(v){quick('adm_visit',{p_member:v,p_on:false},'Ingreso deshecho.')},
- alta(v){const m=v?mem(v):{};form(v?'Editar socio':'Nuevo socio',[{k:'name',l:'Nombre y apellido',v:m.name||(v?'':/\d/.test(aq.rec)?'':aq.rec)},{k:'phone',l:'Celular con código de área',t:'tel',v:m.phone},{k:'plan',l:'Plan',t:'sel',v:m.plan||'',o:[['','Sin plan'],...pan.plans.filter(p=>p.active||p.id===m.plan).map(p=>[p.id,p.name])]},{k:'dni',l:'DNI (opcional)',v:m.dni},{k:'birth',l:'Nacimiento (opcional)',t:'date',v:m.birth,max:iso()},{k:'email',l:'Mail (opcional)',t:'email',v:m.email},{k:'contact',l:'Contacto de emergencia (opcional)',v:m.contact},...(v?[{k:'expires',l:'La cuota vence el',t:'date',v:m.expires}]:[]),{k:'note',l:'Notas del personal (opcional)',t:'area',v:m.note}],
-  async x=>{const p={name:x.name,phone:x.phone,plan:x.plan||null,dni:x.dni||null,birth:x.birth||null,email:x.email||null,contact:x.contact||null,note:x.note||null};if(v)p.expires=x.expires||null;const r=await go$('adm_member',{p_id:v||null,p},v?'Guardado.':null);if(r?.key){aq.rec='';av='ficha';af=r.id;render();keySheet(x.name,r.key,'Con su celular y esta clave entra a la app. Pasásela en persona.')}return r})},
+ alta(v){altaForm(v||null)},
  clave(v){const m=mem(v);ask('¿Darle una clave nueva?','La clave anterior de '+esc(m.name)+' deja de funcionar.','Crear clave nueva',async()=>{const r=await api('adm_key',{p_id:v});keySheet(m.name,r.key,'Pasásela en persona. La anterior ya no funciona.')})},
  baja(v){const m=mem(v),on=m.status==='baja';if(on){quick('adm_status',{p_id:v,p_status:'activo'},'Reactivado.');return}ask('¿Dar de baja a '+esc(m.name)+'?','No puede entrar a la app y salen sus reservas. Su historial se conserva y lo podés reactivar.','Dar de baja',()=>go$('adm_status',{p_id:v,p_status:'baja'},'Dado de baja.'))},
  async entreno(v){try{atr={id:v,r:await api('adm_training',{p_member:v})};render()}catch(e){toast('No se pudo cargar.')}},
@@ -652,27 +659,27 @@ setInterval(()=>{if(me&&!pan&&tab==='qr'&&!document.hidden)qrPaint()},3000);
 
 /* Recepción: cámara + lector */
 let cam=null,camV=null,camT=null,camLast='',camAt=0,accLog=[],accBusy=false;
-const ST_QR={ok:['Puede pasar','#3DB65A'],ya:['Ya había ingresado hoy','#3DB65A'],ven:['Cuota vencida','#E03A34'],sin:['Sin cuota cargada','#E03A34'],baja:['Dado de baja','#E03A34'],qr:['QR no válido','#E03A34'],viejo:['QR vencido','#F5C52B']};
-V.acc=function(){return `<h1>Ingreso con QR</h1><p class="m">El socio abre la app, toca <b style="color:var(--t)">Mi QR</b> y lo muestra. Si pasa, queda registrado solo.</p>
+const ST_QR={ok:['Puede pasar','#3DB65A'],ya:['Ya había ingresado hoy','#3DB65A'],ven:['Cuota vencida','#E03A34'],sin:['Sin cuota cargada','#E03A34'],baja:['Dado de baja','#E03A34'],qr:['QR no válido','#E03A34'],viejo:['QR vencido','#F5C52B'],nodni:['DNI sin socio','#F5C52B']};
+V.acc=function(){return `<h1>Ingreso con QR o DNI</h1><p class="m">El socio abre la app, toca <b style="color:var(--t)">Mi QR</b> y lo muestra, o pasa el código de barras del dorso de su DNI por el lector. Si pasa, queda registrado solo.</p>
   <div class="g2"><section class="card st" style="gap:12px"><div id="accCam" style="background:#000;border-radius:10px;overflow:hidden;aspect-ratio:4/3;display:grid;place-items:center">${cam?'':'<p class="m" style="padding:16px;text-align:center">La cámara está apagada.</p>'}</div>
   <div class="row wr">${cam?b('camOff','','Apagar cámara'):b('camOn','','Prender cámara','k')}</div>
-  <label>O con lector de códigos: hacé clic acá y escaneá<input id="accIn" autocomplete="off" autocapitalize="none" spellcheck="false"></label></section>
+  <label>O con lector de códigos: hacé clic acá y escaneá el QR o el DNI (también podés escribir el número de DNI y Enter)<input id="accIn" autocomplete="off" autocapitalize="none" spellcheck="false"></label></section>
   <div class="st" style="gap:12px"><div id="accR" aria-live="assertive">${accLog[0]?accH(accLog[0]):card('Esperando un QR',none('Acá aparece si puede pasar.'))}</div>
-  ${accLog.length>1?card('Recién',accLog.slice(1,8).map(r=>`<div class="li"><b>${esc(r.name||'QR no válido')}</b><span class="pill" style="--c:${ST_QR[r.state][1]}">${ST_QR[r.state][0]}</span></div>`).join('')):''}</div></div>`};
+  ${accLog.length>1?card('Recién',accLog.slice(1,8).map(r=>`<div class="li"><b>${esc(r.name||(r.state==='nodni'?'DNI '+r.dni:'QR no válido'))}</b><span class="pill" style="--c:${ST_QR[r.state][1]}">${ST_QR[r.state][0]}</span></div>`).join('')):''}</div></div>`};
 function accH(r){const[t,c]=ST_QR[r.state],m=r.id&&mem(r.id),h=iso(),w=[];
   if(['ok','ya'].includes(r.state)){if(r.debt>0)w.push('Tiene un saldo pendiente de '+$$m(r.debt)+'.');if(r.week&&r.wk>r.week)w.push(`Vino ${r.wk} veces esta semana y su plan es de ${r.week}.`);if(r.expires&&diff(r.expires,h)<=7)w.push(r.expires===h?'La cuota vence hoy.':'La cuota vence el '+dm(r.expires)+'.')}
-  const why={ven:r.expires?'Venció el '+dmy(r.expires)+'.':'Que pase por recepción.',sin:'No tiene una cuota cobrada.',baja:'Reactivalo desde su ficha si vuelve.',qr:'Puede ser de otro gimnasio o estar cortado. Probá de nuevo.',viejo:'Que cierre y vuelva a abrir Mi QR, y que revise que la hora del celular esté bien.'}[r.state]||'';
-  const stop=['ven','sin','baja'].includes(r.state)&&m;
+  const why={ven:r.expires?'Venció el '+dmy(r.expires)+'.':'Que pase por recepción.',sin:'No tiene una cuota cobrada.',baja:'Reactivalo desde su ficha si vuelve.',qr:'Puede ser de otro gimnasio o estar cortado. Probá de nuevo.',viejo:'Que cierre y vuelva a abrir Mi QR, y que revise que la hora del celular esté bien.',nodni:'No hay ningún socio con ese DNI.'}[r.state]||'';
+  const stop=['ven','sin','baja'].includes(r.state)&&m,mp=(pan.cfg.mp||!NUBE.url)&&cash$();
   return `<section class="card" style="border:3px solid ${c};background:color-mix(in srgb,${c} 14%,#1E2025)"><p class="c" style="font-size:40px;color:${c}">${t}</p>${r.name?`<h2 style="margin-top:6px">${esc(r.name)}</h2>`:''}${r.plan?`<p class="m">${esc(r.plan)}</p>`:''}${why?`<p style="margin-top:6px">${why}</p>`:''}
   ${w.map(x=>`<p style="color:#F5C52B;font-weight:600;margin-top:6px">${x}</p>`).join('')}
-  ${stop?`<div class="row wr" style="margin-top:12px">${cash$()&&r.state!=='baja'?b('cobrar',m.id,'Cobrar cuota','k'):''}${r.state!=='baja'?b('accPass',m.id,'Dejar pasar igual'):''}${b('ficha',m.id,'Ver ficha')}</div>`:''}</section>`}
-async function accRead(code){code=String(code||'').trim();if(!code||accBusy)return;const n=Date.now();if(code===camLast&&n-camAt<5e3)return;camLast=code;camAt=n;accBusy=true;
+  ${stop?`<div class="row wr" style="margin-top:12px">${cash$()&&r.state!=='baja'?b('cobrar',m.id,'Cobrar cuota','k'):''}${mp&&r.state!=='baja'?b('mpQr',m.id,'Cobrar con QR de Mercado Pago'):''}${r.state!=='baja'?b('accPass',m.id,'Dejar pasar igual'):''}${b('ficha',m.id,'Ver ficha')}</div>`:''}${mp&&m&&['ok','ya'].includes(r.state)&&r.debt>0?`<div class="row wr" style="margin-top:12px">${b('mpQrS',m.id,'Cobrar saldo con QR de Mercado Pago')}</div>`:''}${r.state==='nodni'&&cash$()?`<div class="row wr" style="margin-top:12px">${b('altaDni','','Darlo de alta','k')}</div>`:''}</section>`}
+async function accRead(code){code=String(code||'').trim();if(!code||accBusy)return;const dd=code.length>20&&dniParse(code);if(dd){accDni=dd;code='DNI.'+dd.dni}else if(/^\d{1,2}\.?\d{3}\.?\d{3}$/.test(code)){accDni=null;code='DNI.'+dniKey(code)}const n=Date.now();if(code===camLast&&n-camAt<5e3)return;camLast=code;camAt=n;accBusy=true;
   try{const r=await api('adm_checkin',{p_code:code});accLog.unshift(r);accLog=accLog.slice(0,20);if(['ok','ya'].includes(r.state))beep();else try{navigator.vibrate?.([400])}catch(e){}
     const box=$('#accR');if(box&&av==='acc')box.innerHTML=accH(r);if(r.state==='ok')loadPan().catch(()=>{})}
   catch(e){toast(e.message==='PERMISO'?'Tu usuario no tiene permiso para esto.':'No se pudo verificar. Revisá la conexión.')}finally{accBusy=false}}
 async function camStart(){if(cam)return;try{cam=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false})}catch(e){cam=null;toast('No se pudo usar la cámara. Revisá el permiso del navegador o usá un lector.');return}
   camV=document.createElement('video');camV.setAttribute('playsinline','');camV.muted=true;camV.style.cssText='width:100%;height:100%;object-fit:cover';camV.srcObject=cam;render();
-  let det=null;try{if('BarcodeDetector'in window&&(await BarcodeDetector.getSupportedFormats()).includes('qr_code'))det=new BarcodeDetector({formats:['qr_code']})}catch(e){}
+  let det=null;try{if('BarcodeDetector'in window){const F=await BarcodeDetector.getSupportedFormats();if(F.includes('qr_code'))det=new BarcodeDetector({formats:F.includes('pdf417')?['qr_code','pdf417']:['qr_code']})}}catch(e){}
   const cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true});
   const tick=async()=>{if(!cam)return;try{if(camV.readyState>=2&&av==='acc'&&!document.querySelector('.sheet')){let t=null;
       if(det){const f=await det.detect(camV);t=f[0]?.rawValue}else{const k=Math.min(1,640/camV.videoWidth);cv.width=camV.videoWidth*k;cv.height=camV.videoHeight*k;cx.drawImage(camV,0,0,cv.width,cv.height);t=jsQR(cx.getImageData(0,0,cv.width,cv.height).data,cv.width,cv.height,{inversionAttempts:'dontInvert'})?.data}
@@ -681,6 +688,111 @@ function camStop(){clearTimeout(camT);cam?.getTracks().forEach(t=>t.stop());cam=
 function camMount(){if(!pan||av!=='acc'){if(cam)camStop();return}const h=$('#accCam');if(cam&&h&&camV&&camV.parentNode!==h){h.innerHTML='';h.append(camV);camV.play().catch(()=>{})}}
 document.addEventListener('keydown',e=>{if(e.target.id==='accIn'&&e.key==='Enter'){e.preventDefault();const v=e.target.value;e.target.value='';camLast='';accRead(v)}});
 Object.assign(A,{camOn:camStart,camOff(){camStop();render()},accPass(v){quick('adm_visit',{p_member:v,p_on:true},mem(v).name.split(' ')[0]+' ingresó.')}});
+
+/* Alta y edición de socio. pre = datos leídos del DNI {dni,name,birth}: piden el consentimiento del socio. */
+function altaForm(v,pre){const m=v?mem(v):{},q=pre||{},c=!v&&!!pre;form(v?'Editar socio':'Nuevo socio',[{k:'name',l:'Nombre y apellido',v:m.name||q.name||(v?'':/\d/.test(aq.rec)?'':aq.rec)},{k:'phone',l:'Celular con código de área',t:'tel',v:m.phone},{k:'plan',l:'Plan',t:'sel',v:m.plan||'',o:[['','Sin plan'],...pan.plans.filter(p=>p.active||p.id===m.plan).map(p=>[p.id,p.name])]},{k:'dni',l:'DNI (opcional)',v:m.dni||q.dni},{k:'birth',l:'Nacimiento (opcional)',t:'date',v:m.birth||q.birth,max:iso()},{k:'email',l:'Mail (opcional)',t:'email',v:m.email},{k:'contact',l:'Contacto de emergencia (opcional)',v:m.contact},...(v?[{k:'expires',l:'La cuota vence el',t:'date',v:m.expires}]:[]),{k:'note',l:'Notas del personal (opcional)',t:'area',v:m.note},...(c?[{k:'ok',l:'¿El socio está de acuerdo con que el gimnasio guarde estos datos?',t:'check',o:[[1,'Sí, está de acuerdo']],v:[]}]:[])],
+  async x=>{if(c&&!x.ok.includes(1))return{error:'Preguntale al socio si está de acuerdo y marcá la opción. Si no quiere, cargalo a mano sin DNI.'};const p={name:x.name,phone:x.phone,plan:x.plan||null,dni:x.dni||null,birth:x.birth||null,email:x.email||null,contact:x.contact||null,note:x.note||null};if(c)p.consent=iso();if(v)p.expires=x.expires||null;const r=await go$('adm_member',{p_id:v||null,p},v?'Guardado.':null);if(r?.key){aq.rec='';av='ficha';af=r.id;render();keySheet(x.name,r.key,'Con su celular y esta clave entra a la app. Pasásela en persona.')}return r},
+  {top:c?'<p class="box" style="background:var(--p2)">Leímos el DNI. Se guardan solo el nombre, el DNI y la fecha de nacimiento: el número de trámite no se guarda. Falta el celular.</p>':v?'':'<button type="button" class="btn o" data-do="dni">Escanear DNI</button>',do(k){if(k==='dni')dniSheet(dniFound)}})}
+
+/* ========= SOCIOS CON DNI, IMPORTAR DESDE EXCEL Y AVISOS EN CADENA ========= */
+/* El código de barras largo (PDF417) del dorso del DNI argentino.
+   Formato nuevo: trámite@APELLIDO@NOMBRE@SEXO@DNI@EJEMPLAR@NACIMIENTO@EMISIÓN@...
+   Formato viejo: @DNI@EJEMPLAR@?@APELLIDO@NOMBRE@NACIONALIDAD@NACIMIENTO@SEXO@...
+   Un lector USB con el teclado en otra distribución escribe " en vez de @.
+   Se guardan solo nombre, DNI y nacimiento: el número de trámite y el sexo no se guardan. */
+function dniKey(s){return String(s||'').replace(/\D/g,'').replace(/^0+/,'')}
+function dniDate(s){const m=/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/.exec(String(s||'').trim());if(!m)return null;const d=`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`,t=new Date(d+'T12:00');return isNaN(t)||t.toISOString().slice(0,10)!==d?null:d}
+function dniTitle(s){return String(s||'').toLowerCase().replace(/\s+/g,' ').trim().replace(/(^|[\s'-])(\p{L})/gu,(a,b,c)=>b+c.toUpperCase())}
+function dniParse(t){t=String(t||'').replace(/[\r\n]+/g,'');if(!t.includes('@')&&(t.match(/"/g)||[]).length>=5)t=t.replaceAll('"','@');const p=t.split('@').map(x=>x.trim());let r=null;
+  if(p.length>=8&&/^\d{6,12}$/.test(p[0])&&/^\d{7,8}$/.test(p[4]))r={dni:p[4],last:p[1],first:p[2],birth:p[6]};
+  else if(p[0]===''&&p.length>=9&&/^\d{7,8}$/.test(p[1]))r={dni:p[1],last:p[4],first:p[5],birth:p[7]};
+  if(!r||!/\p{L}/u.test(r.last)||!/\p{L}/u.test(r.first))return null;
+  return{dni:dniKey(r.dni),name:dniTitle(r.first+' '+r.last).slice(0,60),birth:dniDate(r.birth)}}
+
+/* Cámara: el lector propio del navegador si sabe leer PDF417 (Chrome en Android); si no, la librería ZXing, que se baja sola la primera vez. */
+const ZX={url:'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js',sri:'sha384-BzBxP10ZE72aitqj5UMmUsbKFliP/DZqA8Wq+BNNhlIJDGoEd1tpkMYXOg9+n6sB'};
+let dniCam=null,dniT=null;
+function dniStop(){clearTimeout(dniT);dniCam?.getTracks().forEach(t=>t.stop());dniCam=null}
+async function dniDecoder(){try{if('BarcodeDetector'in window&&(await BarcodeDetector.getSupportedFormats()).includes('pdf417')){const d=new BarcodeDetector({formats:['pdf417']});return async v=>(await d.detect(v))[0]?.rawValue}}catch(e){}
+  if(!window.ZXing)await new Promise((ok,no)=>{const x=document.createElement('script');x.src=ZX.url;x.integrity=ZX.sri;x.crossOrigin='anonymous';x.onload=ok;x.onerror=no;document.head.append(x)});
+  const Z=window.ZXing,rd=new Z.PDF417Reader(),cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true}),hi=new Map([[Z.DecodeHintType.TRY_HARDER,true]]);
+  return async v=>{const k=Math.min(1,1600/v.videoWidth);cv.width=v.videoWidth*k;cv.height=v.videoHeight*k;cx.drawImage(v,0,0,cv.width,cv.height);try{return rd.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(cv))),hi).getText()}catch(e){return null}}}
+async function dniCamStart(box,got){let dec;try{dec=await dniDecoder()}catch(e){return 'lib'}
+  try{dniCam=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}},audio:false})}catch(e){dniCam=null;return 'cam'}
+  if(!box.isConnected){dniStop();return 'ok'}
+  const v=document.createElement('video');v.setAttribute('playsinline','');v.muted=true;v.style.cssText='width:100%;height:100%;object-fit:cover';v.srcObject=dniCam;box.style.display='block';box.innerHTML='';box.append(v);v.play().catch(()=>{});
+  const tick=async()=>{if(!dniCam)return;if(!box.isConnected){dniStop();return}try{if(v.readyState>=2){const t=await dec(v);if(t&&dniParse(t)){got(t);return}}}catch(e){}dniT=setTimeout(tick,200)};tick();return 'ok'}
+
+/* Hoja para leer el DNI con lector o cámara. done(d) recibe {dni,name,birth}, o null si eligió cargar a mano. */
+function dniSheet(done){const s=sheet(`<h2>Escanear DNI</h2><p class="m">Con lector: hacé clic en el cuadro y pasá el código de barras largo del dorso del DNI. Con el celular: tocá <b style="color:var(--t)">Usar la cámara</b> y apuntá a ese código.</p>
+  <label>Lector de códigos<input id="dniIn" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+  <div id="dniV" style="background:#000;border-radius:10px;overflow:hidden;aspect-ratio:16/9;display:none"></div>
+  <p class="err" role="alert"></p><button type="button" class="btn o" data-cam>Usar la cámara</button><button type="button" class="btn o" data-man>Cargar a mano</button><button type="button" class="ln" data-x>Cancelar</button>`),
+  inp=s.querySelector('#dniIn'),er=s.querySelector('.err');inp.focus({preventScroll:true});
+  const got=t=>{const d=dniParse(t);if(!d){er.textContent='No pudimos leer ese código. Probá con el código de barras largo del dorso del DNI.';return}dniStop();done(d)};
+  inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.stopPropagation();const v=inp.value;inp.value='';got(v)}});
+  s.addEventListener('click',async e=>{const q=e.target.closest('button');if(!q)return;
+    if('x'in q.dataset){dniStop();closeSheet()}if('man'in q.dataset){dniStop();done(null)}
+    if('cam'in q.dataset){q.disabled=true;er.textContent='';const r=await dniCamStart(s.querySelector('#dniV'),got);if(r!=='ok'){q.disabled=false;er.textContent=r==='cam'?'No se pudo usar la cámara. Revisá el permiso del navegador o usá un lector.':'No se pudo preparar la lectura con cámara en este navegador. Probá con Chrome o con un lector.'}}});
+  return s}
+function dniFound(d){if(!d){altaForm(null);return}const ex=pan.members.find(m=>dniKey(m.dni)===d.dni);if(ex){closeSheet();A.ficha(ex.id);toast(ex.name.split(' ')[0]+' ya está cargado con ese DNI.');return}altaForm(null,d)}
+let accDni=null;
+
+/* ===== Importar socios desde Excel o CSV (carga inicial) ===== */
+const IMP_COL=[['name',/^(nombre y apellido|apellido y nombre|nombre completo|socio|socia|alumno|alumna|cliente|nombre|nombres)$/],['last',/^(apellido|apellidos)$/],['phone',/^(cel|celular|tel|telefono|whatsapp|wsp|wpp|movil|numero|contacto)\b/],['dni',/^(dni|documento|doc|nro doc|n de documento|numero de documento)\b/],['birth',/^(nacimiento|fecha de nacimiento|fecha nac|f nac|nac|cumpleanos|cumple)\b/],['expires',/^(vence|vencimiento|vto|vigencia|pago hasta|pagado hasta|paga hasta|hasta|proximo pago|prox pago)\b/],['plan',/^(plan|abono|actividad|tipo de cuota|cuota)\b/],['debt',/^(debe|deuda|saldo|adeuda)\b/],['email',/^(mail|email|e mail|correo)\b/],['note',/^(nota|notas|obs|observaciones|comentarios)\b/]];
+function impSplit(t){t=String(t||'').replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').trim();if(!t)return[];const f=t.split('\n')[0],dl=f.includes('\t')?'\t':(f.split(';').length>f.split(',').length?';':',');
+  const out=[];let row=[],c='',q=false;for(let i=0;i<t.length;i++){const ch=t[i];if(q){if(ch==='"'){if(t[i+1]==='"'){c+='"';i++}else q=false}else c+=ch}else if(ch==='"'&&c==='')q=true;else if(ch===dl){row.push(c.trim());c=''}else if(ch==='\n'){row.push(c.trim());out.push(row);row=[];c=''}else c+=ch}
+  row.push(c.trim());out.push(row);return out.filter(r=>r.some(x=>x!==''))}
+function impDate(s,birth){s=String(s||'').trim();if(!s)return'';let m;
+  if(/^\d{4,5}$/.test(s)&&+s>10000&&+s<80000){const d=new Date(Date.UTC(1899,11,30)+(+s)*864e5);return d.toISOString().slice(0,10)}
+  if(m=/^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s))return dniDate(`${m[3]}/${m[2]}/${m[1]}`)||null;
+  if(m=/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2}|\d{4})$/.exec(s)){let y=m[3];if(y.length===2){const n=new Date().getFullYear()%100;y=(birth?(+y>n?'19':'20'):'20')+y}return dniDate(`${m[1]}/${m[2]}/${y}`)}
+  return null}
+function impRows(t){const T=impSplit(t);if(T.length<2)return{error:'Pegá también la fila de títulos (Nombre, Celular, DNI, Vence...) y al menos un socio.'};
+  const H=T[0].map(h=>norm(h).replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim()),col={};H.forEach((h,i)=>{const k=IMP_COL.find(([k,re])=>re.test(h)&&!(k in col));if(k)col[k[0]]=i});
+  if(!('name'in col))return{error:'No encontramos la columna del nombre. Poné "Nombre" como título de esa columna.'};if(!('phone'in col))return{error:'No encontramos la columna del celular. Poné "Celular" como título de esa columna.'};
+  const P=pan.plans,ph0=new Set(pan.members.map(m=>m.phone)),dn0=new Set(pan.members.map(m=>dniKey(m.dni)).filter(Boolean)),phS=new Set(),dnS=new Set(),ok=[],bad=[],warn=[];
+  T.slice(1).forEach((r,j)=>{const g=k=>k in col?String(r[col[k]]??'').trim():'',i=j+2,name=(g('name')+(g('last')?' '+g('last'):'')).replace(/\s+/g,' ').trim(),phone=g('phone').replace(/\D/g,''),dni=dniKey(g('dni')),x={i,name,phone,dni:dni||null};let e=null;
+    if(name.length<2)e='Falta el nombre.';else if(name.length>60)e='El nombre es muy largo.';else if(phone.length<8||phone.length>15)e='Falta el celular o está incompleto.';else if(ph0.has(phone))e='Ya hay un socio con ese celular.';else if(phS.has(phone))e='El celular está repetido en la lista.';else if(dni&&dn0.has(dni))e='Ya hay un socio con ese DNI.';else if(dni&&dnS.has(dni))e='El DNI está repetido en la lista.';
+    if(!e){for(const k of['birth','expires']){const v=g(k);if(!v)continue;const d=impDate(v,k==='birth');if(d)x[k]=d;else e=`No entendemos la fecha "${v}".`}}
+    if(!e&&g('debt')){const n=num$(g('debt'));if(isNaN(n)||n<0)e=`No entendemos el monto "${g('debt')}".`;else x.debt=n}
+    if(!e&&g('plan')){const p=P.find(p=>norm(p.name)===norm(g('plan')));if(p)x.plan=p.id;else warn.push(i)}
+    if(!e){if(g('email'))x.email=g('email').slice(0,120);if(g('note'))x.note=g('note').slice(0,600);phS.add(phone);if(dni)dnS.add(dni);ok.push(x)}else bad.push({i,name,error:e})});
+  return{ok,bad,warn,cols:Object.keys(col)}}
+const IMP_EX='Nombre\tCelular\tDNI\tVence\tPlan\tDebe\nJuan Pérez\t11 2345-6789\t30123456\t15/01/2027\tMensual libre\t0';
+function impSheet(){const s=sheet(`<h2>Importar socios</h2><p class="m">Abrí tu Excel o planilla, seleccioná las columnas con la fila de títulos, copiá y pegá acá. También podés subir un archivo CSV.</p>
+  <p class="m s">Columnas que reconocemos: Nombre (o Nombre y Apellido), Celular, DNI, Nacimiento, Vence, Plan, Debe, Mail y Notas. Nombre y Celular son obligatorias.</p>
+  <label>Pegá acá<textarea id="impT" rows="7" placeholder="${esc(IMP_EX)}" style="font-family:monospace;font-size:13px"></textarea></label>
+  <label>O subí un archivo CSV<input id="impF" type="file" accept=".csv,.txt,text/csv,text/plain"></label>
+  <p class="err" role="alert"></p><button type="button" class="btn" data-rv>Revisar</button><button type="button" class="ln" data-cl>Cancelar</button>`),er=s.querySelector('.err');
+  s.querySelector('#impF').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;if(/\.xlsx?$/i.test(f.name)){er.textContent='Ese es un archivo de Excel. Copiá las columnas y pegalas arriba, o guardalo como CSV.';return}if(f.size>2e6){er.textContent='El archivo es muy grande.';return}s.querySelector('#impT').value=await f.text()});
+  s.addEventListener('click',e=>{const q=e.target.closest('button');if(!q)return;if('cl'in q.dataset)closeSheet();if('rv'in q.dataset){const r=impRows(s.querySelector('#impT').value);if(r.error){er.textContent=r.error;return}impPreview(r)}})}
+function impPreview(r){const n=r.ok.length,s=sheet(`<h2>Revisá antes de cargar</h2>
+  <p><b>${n}</b> ${n===1?'socio listo':'socios listos'} para cargar.${r.bad.length?` <b>${r.bad.length}</b> ${r.bad.length===1?'fila tiene':'filas tienen'} un problema y no se ${r.bad.length===1?'carga':'cargan'}.`:''}</p>
+  ${r.bad.length?`<div class="card tb" style="max-height:220px;overflow:auto">${r.bad.slice(0,50).map(b=>`<div class="li"><span><b>Fila ${b.i}${b.name?': '+esc(b.name):''}</b><br><span class="m s">${esc(b.error)}</span></span></div>`).join('')}</div>`:''}
+  ${r.warn.length?`<p class="m s">En ${r.warn.length} ${r.warn.length===1?'fila':'filas'} el plan no coincide con los de Configuración: ${r.warn.length===1?'entra':'entran'} sin plan y se lo asignás desde la ficha.</p>`:''}
+  ${r.ok.length?`<div class="card tb" style="max-height:200px;overflow:auto">${r.ok.slice(0,30).map(x=>`<div class="li"><span><b>${esc(x.name)}</b><br><span class="m s">${esc(x.phone)}${x.dni?' · DNI '+esc(x.dni):''}${x.expires?' · vence '+dmy(x.expires):''}${x.debt?' · debe '+$$m(x.debt):''}</span></span></div>`).join('')}${n>30?`<p class="m s" style="padding:8px">y ${n-30} más.</p>`:''}</div>`:''}
+  <p class="m s">Los socios que cargás así no tienen clave para la app todavía. Cuando alguno la quiera, entrás a su ficha y tocás Clave nueva.</p>
+  <p class="err" role="alert"></p>${n?`<button type="button" class="btn" data-go>Cargar ${n} ${n===1?'socio':'socios'}</button>`:''}<button type="button" class="ln" data-bk>Volver a pegar</button>`),er=s.querySelector('.err');
+  s.addEventListener('click',async e=>{const q=e.target.closest('button');if(!q)return;if('bk'in q.dataset)impSheet();
+    if('go'in q.dataset){q.disabled=true;q.textContent='Cargando...';let ok=0,sk=[];try{for(let i=0;i<r.ok.length;i+=200){const x=await api('adm_import',{p_rows:r.ok.slice(i,i+200)});if(x.error)throw Error(x.error);ok+=x.ok;sk=sk.concat(x.skip||[])}}
+      catch(x){er.textContent=(x.message==='PERMISO'?'Solo el dueño puede importar socios.':x.message&&!x.srv&&x.message!=='SESION'&&!/^HTTP/.test(x.message)?x.message:'No se pudo terminar. Revisá la conexión.')+(ok?` Ya se cargaron ${ok}; si volvés a importar, los que ya están se saltean solos.`:'');q.disabled=false;q.textContent='Reintentar';if(ok){await loadPan();render()}return}
+      await loadPan();aflt='act';av='soc';render();
+      if(sk.length){const t=sheet(`<h2>Listo: ${ok} ${ok===1?'socio cargado':'socios cargados'}</h2><p>${sk.length} no se ${sk.length===1?'cargó':'cargaron'}:</p><div class="card tb" style="max-height:260px;overflow:auto">${sk.map(b=>`<div class="li"><span><b>Fila ${esc(b.i)}${b.name?': '+esc(b.name):''}</b><br><span class="m s">${esc(b.error)}</span></span></div>`).join('')}</div><button class="btn" data-cl>Listo</button>`);t.addEventListener('click',e=>{if(e.target.closest('[data-cl]'))closeSheet()})}
+      else{closeSheet();toast(`Listo: ${ok} ${ok===1?'socio cargado':'socios cargados'}.`)}}})}
+
+/* ===== Avisos en cadena: uno atrás del otro, sin buscar a cada socio ===== */
+const WAQ={due:['ven','Cuota vencida'],soon:['por','Cuota por vencer'],debt:['deb','Saldo pendiente'],away:['away','Dejaron de venir']};
+const waSent=()=>{const o=ls.get('waSent',{}),lim=add(iso(),-3);for(const k in o)if(o[k]<lim)delete o[k];return o};
+function waAll(kind){const[f,t]=WAQ[kind]||[];if(!f)return;const S=waSent(),all=act$().filter(FL[f][1]),L=all.filter(m=>!S[kind+':'+m.id]);
+  if(!L.length){toast(all.length?'Ya les avisaste a todos en los últimos 3 días.':'No hay a quién avisar.');return}let i=0,n=0;
+  const s=sheet('<div id="waQ"></div>'),box=s.querySelector('#waQ'),dr=()=>{if(i>=L.length){box.innerHTML=`<h2>Listo</h2><p>Abriste el WhatsApp de ${n} de ${L.length}. Los mensajes los mandás vos desde WhatsApp.</p><button class="btn" data-cl>Cerrar</button>`;return}
+    const m=L[i];box.innerHTML=`<h2>${esc(t)}</h2><p class="m">${i+1} de ${L.length}${all.length>L.length?` · ${all.length-L.length} ya ${all.length-L.length===1?'avisado':'avisados'} hace poco`:''}</p><h3 style="margin-top:10px">${esc(m.name)}</h3><p class="m s">${esc(st(m)[1])}${m.debt>0?' · debe '+$$m(m.debt):''}</p>
+      <div class="row wr" style="margin-top:12px">${wa(m,kind,'Abrir WhatsApp').replace('class="btn o k"','class="btn" data-go')}<button class="btn o" data-sk>Saltear</button></div><button class="ln" data-cl>Terminar</button>`};
+  dr();s.addEventListener('click',e=>{if(e.target.closest('[data-cl]')){closeSheet();return}const a=e.target.closest('[data-go],[data-sk]');if(!a)return;if('go'in a.dataset){const o=waSent();o[kind+':'+L[i].id]=iso();ls.set('waSent',o);n++}i++;setTimeout(dr,'go'in a.dataset?600:0)})}
+
+Object.assign(A,{dniAlta(){dniSheet(dniFound)},altaDni(){altaForm(null,accDni)},importar(){impSheet()},waAll,mpQr(v){mpLink(v,'cuota',mem(v)?.plan)},mpQrS(v){mpLink(v,'saldo')}});
+
 
 /* ========= COBRO CON MERCADO PAGO =========
    En la nube: dos funciones de Supabase (supabase/functions) crean el link de pago y reciben el aviso de Mercado Pago.

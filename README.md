@@ -50,6 +50,26 @@ El token de cada gimnasio queda guardado en la base (tabla `gp_gym_secrets`), nu
 - Si el monto o la moneda no coinciden, la orden queda en estado `revisar` y no toca la cuota.
 - Anular un movimiento de Mercado Pago en la caja no devuelve la plata: la devolución se hace desde Mercado Pago.
 
+## Socios con DNI
+- **Alta escaneando el DNI:** en Socios > **Escanear DNI**, recepción pasa el código de barras largo del dorso del DNI por un lector USB (de los que escriben y apretan Enter) o lo lee con la cámara del celular. Se completan solos el nombre, el DNI y la fecha de nacimiento; falta cargar el celular. Lee el formato nuevo y el viejo del DNI, y también lectores con el teclado en otra distribución (que escriben `"` en vez de `@`).
+- **Consentimiento:** cuando los datos vienen del DNI, antes de guardar hay que marcar que el socio está de acuerdo. Se guarda la fecha de ese acuerdo. El número de trámite y el sexo no se guardan.
+- Si ese DNI ya está cargado, abre la ficha del socio en lugar de duplicarlo. Dos socios no pueden tener el mismo DNI en un gimnasio.
+- **Ingreso con DNI:** en Ingreso QR, el lector también acepta el DNI, o se puede escribir el número y Enter. Si no hay socio con ese DNI, ofrece darlo de alta.
+- La cámara usa el lector propio del navegador cuando sabe leer este código (Chrome en Android). Si no, baja una sola vez la librería [ZXing](https://github.com/zxing-js/library) 0.21.3 (licencia Apache 2.0) desde jsDelivr, con verificación de integridad. Sin internet a jsDelivr, queda el lector USB o la carga a mano.
+
+## Importar socios desde Excel
+- En Socios > **Importar de Excel** (solo el dueño): se copian las columnas de la planilla con la fila de títulos y se pegan, o se sube un CSV. Reconoce Nombre (o Nombre y Apellido), Celular, DNI, Nacimiento, Vence, Plan, Debe, Mail y Notas. Nombre y Celular son obligatorias.
+- Antes de cargar muestra cuántos socios entran y qué filas tienen un problema (sin celular, celular o DNI repetido, fecha que no se entiende). Si se corta a la mitad, volver a importar saltea los que ya están.
+- Los importados no tienen clave para la app hasta que recepción les da una desde la ficha.
+
+## Avisos en cadena
+En Inicio, las listas de cuotas vencidas, por vencer, saldos y socios que dejaron de venir tienen **Avisar a todos**: abre el WhatsApp de cada socio con el mensaje ya escrito, uno atrás del otro. Los mensajes los manda el gimnasio desde WhatsApp. El celular recuerda a quién ya le avisó en los últimos 3 días para no repetir.
+
+En Ingreso QR, cuando a un socio se le venció la cuota o debe plata, aparece **Cobrar con QR de Mercado Pago**: muestra el QR del link de pago para que lo escanee ahí mismo.
+
+### Cómo activarlo
+Si la base ya existía, pegar en Supabase > SQL Editor > Run, en este orden: `migraciones/2026-12-18_qr_y_mercadopago.sql` (si todavía no se corrió) y después `migraciones/2026-12-28_dni_e_importacion.sql`. Se pueden correr más de una vez y no borran datos. No hace falta tocar las funciones del servidor.
+
 ## Librerías incluidas
 - [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4 (licencia MIT, Kazuhiko Arase): dibuja los QR.
 - [jsQR](https://github.com/cozmo/jsQR) 1.4.0 (licencia Apache 2.0, Cosmo Wolfe): lee QR cuando el navegador no trae lector propio.
