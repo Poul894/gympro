@@ -1,4 +1,4 @@
-// GymPro · crea el link de pago de Mercado Pago (Checkout Pro) para una cuota o un saldo.
+// GymPro · crea el link de pago de Mercado Pago (Checkout Pro) para una cuota, un saldo o una venta del kiosco.
 // La app la llama con la sesión del socio (paga él) o de recepción/dueño (link para mandarle al socio).
 // El Access Token de Mercado Pago lo guarda cada gimnasio en la base (Configuración). Acá no va ninguna clave.
 // Variables que Supabase ya trae: SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY. Opcional: APP_URL (dirección de la app).
@@ -49,10 +49,14 @@ Deno.serve(async (req: Request) => {
     return json({ error: 'Pedido inválido.' }, 400);
   }
   const kind = b.p_kind;
-  if (kind !== 'cuota' && kind !== 'saldo') return json({ error: 'Pago no válido.' }, 400);
+  if (kind !== 'cuota' && kind !== 'saldo' && kind !== 'kiosco') return json({ error: 'Pago no válido.' }, 400);
   const id = (v: unknown) => (typeof v === 'string' && UUID.test(v) ? v : null);
+  // Venta del kiosco: lista de productos [{id, q}]. Los precios los pone la base, no la app.
+  const items = kind === 'kiosco' && Array.isArray(b.p_items)
+    ? b.p_items.slice(0, 30).map((x: Record<string, unknown>) => ({ id: id(x?.id), q: Number.isInteger(x?.q) ? x.q : 0 }))
+    : null;
   try {
-    const o = await rpc('gp__mp_order', { p_token: String(b.p_token ?? ''), p_kind: kind, p_member: id(b.p_member), p_plan: id(b.p_plan) });
+    const o = await rpc('gp__mp_order', { p_token: String(b.p_token ?? ''), p_kind: kind, p_member: id(b.p_member), p_plan: id(b.p_plan), p_items: items });
     if (o.error) return json({ error: o.error });
     const pref: Record<string, unknown> = {
       items: [{ id: o.order, title: `${o.title} · ${o.gym_name}`.slice(0, 250), quantity: 1, unit_price: Number(o.amount), currency_id: 'ARS' }],

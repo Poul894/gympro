@@ -67,8 +67,22 @@ En Inicio, las listas de cuotas vencidas, por vencer, saldos y socios que dejaro
 
 En Ingreso QR, cuando a un socio se le venció la cuota o debe plata, aparece **Cobrar con QR de Mercado Pago**: muestra el QR del link de pago para que lo escanee ahí mismo.
 
+## Kiosco
+Sección nueva para el dueño y recepción. El dueño carga cada producto con precio de venta, costo (opcional), cuántos hay y desde cuántos avisar.
+- **Vender:** desde Kiosco o Recepción (también desde la tarjeta de un socio). Se tocan los productos con + y −, se elige cómo paga (efectivo, transferencia, tarjeta o QR de Mercado Pago) y, si se quiere, a qué socio. Descuenta el stock y queda en la caja del día con el rubro Kiosco. No deja vender más de lo que hay.
+- **QR de Mercado Pago:** el cliente escanea y paga. La venta y el descuento de stock se registran cuando Mercado Pago confirma el pago.
+- **Entró mercadería:** suma stock. Si se carga lo que se pagó, queda el gasto de Mercadería en la caja y se actualiza el costo por unidad. El dueño también puede restar (rotura, vencido) con motivo.
+- **Avisos:** los productos que llegan al mínimo aparecen en Inicio y arriba en Kiosco. Kiosco muestra lo vendido hoy, la mercadería en el estante a costo y lo más vendido del mes con lo que dejó.
+- **Caja:** nueva tarjeta de ingresos por concepto; al cerrar la caja dice cuánto efectivo entró por el kiosco. Anular una venta devuelve el stock.
+
+## Importación y alta: arreglos
+- Los celulares con +54 9, 011 15, 0351 15 y parecidos se guardan como 10 números, así el socio entra a la app con su celular de siempre y el WhatsApp sale bien.
+- Los nombres como "GONZÁLEZ, Sofía" pasan a "Sofía González".
+- Si un plan de la planilla no coincide con los de Configuración, la vista previa pregunta a qué plan corresponde.
+- El botón de cobrar la cuota con QR en recepción aparece solo si el socio tiene plan.
+
 ### Cómo activarlo
-Si la base ya existía, pegar en Supabase > SQL Editor > Run, en este orden: `migraciones/2026-12-18_qr_y_mercadopago.sql` (si todavía no se corrió) y después `migraciones/2026-12-28_dni_e_importacion.sql`. Se pueden correr más de una vez y no borran datos. No hace falta tocar las funciones del servidor.
+Si la base ya existía, pegar en Supabase > SQL Editor > Run, en este orden: `migraciones/2026-12-18_qr_y_mercadopago.sql` (si todavía no se corrió), `migraciones/2026-12-28_dni_e_importacion.sql` y después `migraciones/2026-12-28_kiosco.sql`. Se pueden correr más de una vez y no borran datos. Para cobrar el kiosco con QR hay que volver a publicar la función `mp-checkout` (acepta el tipo de pago kiosco); `mp-webhook` no cambia.
 
 ## Librerías incluidas
 - [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4 (licencia MIT, Kazuhiko Arase): dibuja los QR.
