@@ -109,3 +109,9 @@ Si la base ya existía, pegar en Supabase > SQL Editor > Run, en este orden: `mi
 - **Plan del mes** (pantalla Hoy): el mes se divide en 4 semanas que se repiten: 1 base, 2 más repeticiones (+2 por serie), 3 subir carga (+5%), 4 semana liviana (−15%). El peso de cada máquina ya viene puesto según la semana, a partir del mejor peso reciente sin contar las semanas livianas, así que mes a mes la carga sube. El socio lo puede apagar.
 - **Video de cómo se usa cada máquina**: en el panel, Entrenamiento > cada máquina > "Subir video de cómo se usa". Se puede pegar un link (YouTube, Instagram, TikTok, Drive) o subir un video del celular de hasta 50 MB. El socio ve el botón "▶ Video" en sus máquinas de hoy y "▶ Ver cómo se usa" mientras entrena.
   - En la nube los archivos van al bucket público `gp-videos` por la función `video-subir` (hay que correr la migración del 30/12 y publicar la función). En modo prueba el video queda guardado solo en ese celular.
+
+## Arreglos después de la simulación de un mes (30/12)
+- Plan del mes: las 2 repeticiones de la semana 2 se suman una sola vez (se toma de base la última vez que no fue semana de más repeticiones), y la suba de peso de la semana 3 no se acumula entre entrenamientos del mismo mes.
+- Cuotas: el socio sin cuota cargada aparece en Inicio en "Deben la cuota" (con su propio mensaje de WhatsApp, editable en Avisos) y ve un aviso en su app.
+- Caja: si un gasto en efectivo supera lo que hay en la caja abierta, avisa; tocando Guardar de nuevo se guarda igual.
+- Reloj: botón Pausa / Seguir; el descanso sube y baja de a 15 segundos; nueva pregunta de edad al empezar (menos de 50: 20 s de descanso, 50 a 64: 45 s, 65 o más: 1 min).
