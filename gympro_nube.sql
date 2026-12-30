@@ -35,6 +35,8 @@ alter table gp_plans enable row level security; alter table gp_staff enable row 
 create or replace function gp__today() returns date language sql stable set search_path=public,extensions as $$ select (now() at time zone 'America/Argentina/Buenos_Aires')::date $$;
 create or replace function gp__short(n text) returns text language sql immutable set search_path=public,extensions as $$ select split_part(trim(n),' ',1)||case when split_part(trim(n),' ',2)<>'' then ' '||left(split_part(trim(n),' ',2),1)||'.' else '' end $$;
 create or replace function gp__phone(p text) returns text language sql immutable set search_path=public,extensions as $$ select regexp_replace(coalesce(p,''),'\D','','g') $$;
+-- DNI normalizado: solo números, sin ceros adelante (el código del DNI a veces los trae).
+create or replace function gp__dni(p text) returns text language sql immutable set search_path=public,extensions as $$ select nullif(ltrim(regexp_replace(coalesce(p,''),'\D','','g'),'0'),'') $$;
 create or replace function gp__token(g uuid, m uuid) returns text language plpgsql security definer set search_path=public,extensions as $$
 declare t text := encode(gen_random_bytes(24),'hex'); begin
   delete from gp_tokens where until<now();
@@ -82,7 +84,9 @@ create or replace function gp_me(p_token text) returns jsonb language plpgsql se
 declare w record; begin select * into w from gp__who(p_token,false);
   return jsonb_build_object(
     'gym',(select name from gp_gyms where id=w.gym),'brand',(select brand from gp_gyms where id=w.gym),
-    'member',(select jsonb_build_object('id',id,'name',name,'profile',profile,'social',social,'rank',rank,'expires',expires,'debt',debt,'coach',coach) from gp_members where id=w.member),
+    'member',(select jsonb_build_object('id',id,'name',name,'profile',profile,'social',social,'rank',rank,'expires',expires,'debt',debt,'coach',coach,'qr',qr_secret) from gp_members where id=w.member),
+    'mp',exists(select 1 from gp_gym_secrets where gym=w.gym and mp_token is not null),
+    'plan',(select jsonb_build_object('id',l.id,'name',l.name,'price',l.price,'unit',l.unit,'qty',l.qty) from gp_members m join gp_plans l on l.id=m.plan where m.id=w.member),
     'machines',(select coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'muscle',muscle) order by pos),'[]') from gp_machines where gym=w.gym and active),
     'sessions',(select coalesce(jsonb_agg(data order by started desc),'[]') from (select data,started from gp_sessions where member=w.member order by started desc limit 500) q),
     'asks',(select coalesce(jsonb_agg(jsonb_build_object('id',s.id,'name',gp__short(m.name),'machine',k.name,'day',s.day)),'[]') from gp_shares s join gp_members m on m.id=s.a join gp_machines k on k.id=s.machine where s.b=w.member and s.ok is null),
@@ -162,8 +166,9 @@ declare w record; h date:=gp__today(); g gp_gyms; plata boolean; begin select * 
     'members',(select coalesce(jsonb_agg(jsonb_build_object('id',m.id,'name',m.name,'phone',m.phone,'dni',m.info->>'dni','birth',m.info->>'birth','email',m.info->>'email','contact',m.info->>'contact','note',m.info->>'note','plan',m.plan,'expires',case when plata then m.expires end,'debt',case when plata then m.debt end,
        'status',m.status,'created',(m.created at time zone 'America/Argentina/Buenos_Aires')::date,'left',m.left_day,'care',coalesce((m.profile->>'care')::boolean,false),'coach',m.coach,'last',v.l,'month',coalesce(v.mo,0),'wk',coalesce(v.wk,0)) order by m.name),'[]')
        from gp_members m left join (select member,max(day) l,count(*) filter(where day>=date_trunc('month',h)) mo,count(*) filter(where day>=date_trunc('week',h)) wk from gp_visits where gym=w.gym group by 1) v on v.member=m.id where m.gym=w.gym),
-    'moves',case when plata then (select coalesce(jsonb_agg(jsonb_build_object('id',id,'at',at,'day',day,'kind',kind,'cat',cat,'method',method,'amount',amount,'member',member,'plan',plan,'note',note,'by',by_name,'void',void,'cash',cash) order by at desc),'[]') from gp_moves x where gym=w.gym
+    'moves',case when plata then (select coalesce(jsonb_agg(jsonb_build_object('id',id,'at',at,'day',day,'kind',kind,'cat',cat,'method',method,'amount',amount,'member',member,'plan',plan,'note',note,'by',by_name,'void',void,'cash',cash,'items',meta->'items') order by at desc),'[]') from gp_moves x where gym=w.gym
        and (w.role='dueno' and day>=(date_trunc('month',h)-interval '12 months') or day=h or cash=(select id from gp_cash where gym=w.gym and closed is null))) else '[]' end,
+    'products',case when plata then (select coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'price',price,'cost',case when w.role='dueno' then cost end,'stock',stock,'min',min,'active',active) order by lower(name)),'[]') from gp_products where gym=w.gym) else '[]' end,
     'cash',case when plata then (select coalesce(jsonb_agg(to_jsonb(c)-'gym' order by c.opened desc),'[]') from (select * from gp_cash where gym=w.gym and (w.role='dueno' or closed is null) order by opened desc limit 60) c) else '[]' end,
     'visits',(select coalesce(jsonb_agg(jsonb_build_object('id',id,'member',member,'at',at,'day',day,'by',by_name) order by at desc),'[]') from gp_visits where gym=w.gym and day>h-60),
     'classes',(select coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'coach',coach,'dow',dow,'time',time,'mins',mins,'cap',cap) order by time),'[]') from gp_classes where gym=w.gym and active),
@@ -174,12 +179,15 @@ declare w record; h date:=gp__today(); g gp_gyms; plata boolean; begin select * 
     'ranking',gp__rank(w.gym,h,null),'prev',gp__rank(w.gym,(h-interval '1 month')::date,null)); end $$;
 
 create or replace function gp_adm_member(p_token text,p_id uuid,p jsonb) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
-declare w record; k text:=encode(gen_random_bytes(4),'hex'); ph text:=gp__phone(p->>'phone'); i jsonb; m uuid; begin select * into w from gp__adm(p_token,'{dueno,recepcion}');
+declare w record; k text:=encode(gen_random_bytes(4),'hex'); ph text:=gp__phone(p->>'phone'); dn text:=gp__dni(p->>'dni'); i jsonb; m uuid; begin select * into w from gp__adm(p_token,'{dueno,recepcion}');
   if length(trim(coalesce(p->>'name',''))) not between 2 and 60 then return jsonb_build_object('error','Escribí el nombre.'); end if;
   if length(ph) not between 8 and 15 then return jsonb_build_object('error','Revisá el número de celular.'); end if;
   if exists(select 1 from gp_members where gym=w.gym and phone=ph and id is distinct from p_id) then return jsonb_build_object('error','Ya hay un socio con ese celular.'); end if;
+  if dn is not null and exists(select 1 from gp_members where gym=w.gym and gp__dni(info->>'dni')=dn and id is distinct from p_id) then return jsonb_build_object('error','Ya hay un socio con ese DNI.'); end if;
   if p->>'plan' is not null and not exists(select 1 from gp_plans where id=(p->>'plan')::uuid and gym=w.gym) then raise exception 'PLAN'; end if;
-  i:=jsonb_build_object('dni',left(p->>'dni',20),'birth',p->>'birth','email',left(p->>'email',120),'contact',left(p->>'contact',120),'note',left(p->>'note',600));
+  -- consent: el día en que el socio aceptó que se guarden los datos leídos de su DNI. Al editar se conserva.
+  i:=jsonb_strip_nulls(jsonb_build_object('dni',left(p->>'dni',20),'birth',p->>'birth','email',left(p->>'email',120),'contact',left(p->>'contact',120),'note',left(p->>'note',600),
+    'consent',coalesce(case when p->>'consent' ~ '^\d{4}-\d{2}-\d{2}$' then p->>'consent' end,(select info->>'consent' from gp_members where id=p_id and gym=w.gym))));
   if p_id is null then insert into gp_members(gym,phone,name,key_hash,info,plan) values(w.gym,ph,trim(p->>'name'),crypt(k,gen_salt('bf')),i,(p->>'plan')::uuid) returning id into m; return jsonb_build_object('id',m,'key',k); end if;
   update gp_members set phone=ph,name=trim(p->>'name'),info=i,plan=(p->>'plan')::uuid,expires=case when p?'expires' then (p->>'expires')::date else expires end where id=p_id and gym=w.gym; return '{}'; end $$;
 
@@ -223,7 +231,8 @@ declare w record; v gp_moves; begin select * into w from gp__adm(p_token,'{dueno
   select * into v from gp_moves where id=p_id and gym=w.gym and void is null for update; if v.id is null then return jsonb_build_object('error','Ya estaba anulado.'); end if;
   update gp_moves set void=left(trim(p_why),200) where id=v.id;
   if v.cat='Cuota' and v.member is not null and v.meta?'new' then update gp_members set expires=case when expires=(v.meta->>'new')::date then (v.meta->>'prev')::date else expires end,debt=greatest(0,debt-(v.meta->>'debt')::numeric) where id=v.member; end if;
-  if v.cat='Pago de deuda' and v.member is not null then update gp_members set debt=debt+v.amount where id=v.member; end if; return '{}'; end $$;
+  if v.cat='Pago de deuda' and v.member is not null then update gp_members set debt=debt+v.amount where id=v.member; end if;
+  if v.cat='Kiosco' and v.meta?'items' then update gp_products p set stock=p.stock+(x->>'q')::int from jsonb_array_elements(v.meta->'items') x where p.id=(x->>'p')::uuid and p.gym=w.gym; end if; return '{}'; end $$;
 
 create or replace function gp_adm_cash(p_token text,p_op text,p_amount numeric,p_note text) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
 declare w record; c gp_cash; e numeric; begin select * into w from gp__adm(p_token,'{dueno,recepcion}');
@@ -254,11 +263,6 @@ declare w record; k text:=encode(gen_random_bytes(5),'hex'); begin select * into
 create or replace function gp_adm_staff_key(p_token text,p_id uuid) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
 declare w record; k text:=encode(gen_random_bytes(5),'hex'); begin select * into w from gp__adm(p_token,'{dueno}');
   update gp_staff set key_hash=crypt(k,gen_salt('bf')),fails=0,locked=null where id=p_id and gym=w.gym; delete from gp_tokens where staff=p_id and gym=w.gym; return jsonb_build_object('key',k); end $$;
-
-create or replace function gp_adm_gym(p_token text,p_name text,p_brand jsonb,p_cfg jsonb) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
-declare w record; begin select * into w from gp__adm(p_token,'{dueno}'); if length(p_brand::text)>300000 or length(p_cfg::text)>6000 then return jsonb_build_object('error','El logo es muy pesado.'); end if;
-  if length(trim(coalesce(p_name,'')))<2 then return jsonb_build_object('error','Escribí el nombre del gimnasio.'); end if;
-  update gp_gyms set name=left(trim(p_name),60),brand=p_brand,cfg=p_cfg where id=w.gym; return '{}'; end $$;
 
 create or replace function gp_adm_machine(p_token text,p_id uuid,p_name text,p_muscle text,p_active boolean) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
 declare w record; begin select * into w from gp__adm(p_token,'{dueno,profe}');
@@ -305,12 +309,257 @@ declare g uuid; begin
   insert into gp_machines(gym,name,muscle) select g,x->>0,x->>1 from jsonb_array_elements('[["Press de pecho sentado", "pecho"], ["Mariposa (pec deck)", "pecho"], ["Press banca", "pecho"], ["Press de hombros", "hombros"], ["Vuelos laterales en máquina", "hombros"], ["Hombro posterior", "hombros"], ["Curl de bíceps en máquina", "biceps"], ["Curl con polea", "biceps"], ["Extensión de tríceps en polea", "triceps"], ["Fondos asistidos", "triceps"], ["Curl de muñeca", "antebrazos"], ["Máquina de abdominales", "abdominales"], ["Elevación de piernas", "abdominales"], ["Prensa 45°", "cuadriceps"], ["Sillón de cuádriceps", "cuadriceps"], ["Sentadilla en Smith", "cuadriceps"], ["Máquina de aductores", "aductores"], ["Gemelos sentado", "gemelos"], ["Gemelos de pie", "gemelos"], ["Encogimientos de hombros", "trapecio"], ["Remo alto en polea", "trapecio"], ["Jalón al pecho", "dorsales"], ["Remo sentado", "dorsales"], ["Dominadas asistidas", "dorsales"], ["Banco de lumbares", "lumbares"], ["Patada de glúteo", "gluteos"], ["Hip thrust", "gluteos"], ["Camilla de isquios", "isquios"], ["Curl femoral sentado", "isquios"]]'::jsonb) x;
   insert into gp_plans(gym,name,unit,qty,week) values(g,'Mensual libre','mes',1,null),(g,'Mensual 3 veces por semana','mes',1,3),(g,'Trimestral','mes',3,null),(g,'Pase diario','dia',1,null); return 'Listo: '||p_name; end $$;
 
+-- ===== Ingreso con QR y cobro con Mercado Pago =====
+-- Cada socio tiene un secreto propio para firmar su QR (el QR cambia cada 30 segundos).
+alter table gp_members add column if not exists qr_secret text not null default encode(extensions.gen_random_bytes(16),'hex');
+-- El Access Token de Mercado Pago de cada gimnasio. Nunca vuelve a la app: solo lo leen las funciones del servidor.
+create table if not exists gp_gym_secrets(gym uuid primary key references gp_gyms on delete cascade, mp_token text, updated timestamptz not null default now());
+create table if not exists gp_mp_orders(id uuid primary key default gen_random_uuid(), gym uuid not null references gp_gyms on delete cascade, member uuid references gp_members on delete cascade,
+  kind text not null check(kind in('cuota','saldo','kiosco')), items jsonb, plan uuid references gp_plans on delete set null, amount numeric(12,2) not null check(amount>0), title text not null, by_name text,
+  status text not null default 'nuevo', payment_id text unique, created timestamptz not null default now(), paid timestamptz);
+create index if not exists gp_mp_orders_i on gp_mp_orders(gym,created desc);
+alter table gp_gym_secrets enable row level security; alter table gp_mp_orders enable row level security;
+
+-- Recepción lee el QR del socio: valida la firma y, si puede pasar, registra el ingreso del día.
+create or replace function gp_adm_checkin(p_token text,p_code text) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; c text:=trim(coalesce(p_code,'')); p text[]:=string_to_array(c,'.'); m gp_members; l gp_plans; h date:=gp__today(); st text; n int; plata boolean; via text:=' (QR)'; dn text; begin
+  select * into w from gp__adm(p_token,'{dueno,recepcion,profe}'); plata:=w.role<>'profe';
+  if c ~ '^DNI\.[0-9]{6,9}$' then dn:=gp__dni(substr(c,5)); via:=' (DNI)';
+    select * into m from gp_members where gym=w.gym and gp__dni(info->>'dni')=dn order by status='baja',created limit 1;
+    if m.id is null then return jsonb_build_object('state','nodni','dni',dn); end if;
+  else
+    if coalesce(array_length(p,1),0)<>4 or p[1]<>'GP1' or p[2]!~'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or p[3]!~'^[0-9]{1,12}$' or p[4]!~'^[0-9a-f]{16}$' then return jsonb_build_object('state','qr'); end if;
+    select * into m from gp_members where id=p[2]::uuid and gym=w.gym;
+    if m.id is null or left(encode(hmac(m.id::text||'.'||p[3],m.qr_secret,'sha256'),'hex'),16)<>p[4] then return jsonb_build_object('state','qr'); end if;
+    if abs(floor(extract(epoch from now())/30)-p[3]::bigint)>10 then return jsonb_build_object('state','viejo','id',m.id,'name',m.name); end if;
+  end if;
+  select * into l from gp_plans where id=m.plan;
+  select count(*) into n from gp_visits where member=m.id and day>=date_trunc('week',h);
+  if m.status='baja' then st:='baja'; elsif exists(select 1 from gp_visits where member=m.id and day=h) then st:='ya'; elsif m.expires is null then st:='sin'; elsif m.expires<h then st:='ven';
+  else st:='ok'; insert into gp_visits(gym,member,day,by_name) values(w.gym,m.id,h,w.who||via) on conflict do nothing; n:=n+1; end if;
+  return jsonb_build_object('state',st,'id',m.id,'name',m.name,'plan',l.name,'week',l.week,'wk',n,'expires',case when plata then m.expires end,'debt',case when plata then m.debt end); end $$;
+
+-- El dueño conecta (o desconecta, con '') la cuenta de Mercado Pago del gimnasio.
+create or replace function gp_adm_mp(p_token text,p_mp text) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; t text:=trim(coalesce(p_mp,'')); begin select * into w from gp__adm(p_token,'{dueno}');
+  if t='' then delete from gp_gym_secrets where gym=w.gym; update gp_gyms set cfg=cfg-'mp' where id=w.gym; return '{}'; end if;
+  if length(t)>300 or t!~'^(APP_USR|TEST)-[A-Za-z0-9_-]{20,}$' then return jsonb_build_object('error','Eso no parece un Access Token de Mercado Pago. Empieza con APP_USR-.'); end if;
+  insert into gp_gym_secrets(gym,mp_token) values(w.gym,t) on conflict(gym) do update set mp_token=excluded.mp_token,updated=now();
+  update gp_gyms set cfg=cfg||'{"mp":true}' where id=w.gym; return '{}'; end $$;
+
+-- Guardar la configuración del gimnasio sin pisar si Mercado Pago está conectado.
+create or replace function gp_adm_gym(p_token text,p_name text,p_brand jsonb,p_cfg jsonb) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; begin select * into w from gp__adm(p_token,'{dueno}'); if length(p_brand::text)>300000 or length(p_cfg::text)>6000 then return jsonb_build_object('error','El logo es muy pesado.'); end if;
+  if length(trim(coalesce(p_name,'')))<2 then return jsonb_build_object('error','Escribí el nombre del gimnasio.'); end if;
+  update gp_gyms set name=left(trim(p_name),60),brand=p_brand,cfg=(coalesce(p_cfg,'{}')-'mp')||case when exists(select 1 from gp_gym_secrets where gym=w.gym and mp_token is not null) then '{"mp":true}'::jsonb else '{}'::jsonb end where id=w.gym; return '{}'; end $$;
+
+-- Estado de un pago online. Lo puede ver el socio que lo pidió, el dueño o recepción.
+create or replace function gp_mp_status(p_token text,p_order uuid) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare k gp_tokens; o gp_mp_orders; begin
+  select * into k from gp_tokens where hash=encode(digest(coalesce(p_token,''),'sha256'),'hex') and until>now(); if k.hash is null then raise exception 'SESION'; end if;
+  if k.staff is not null and not exists(select 1 from gp_staff where id=k.staff and active and role in('dueno','recepcion')) then raise exception 'PERMISO'; end if;
+  select * into o from gp_mp_orders where id=p_order and gym=k.gym and (k.member is null or member=k.member);
+  if o.id is null then return jsonb_build_object('status','no'); end if;
+  return jsonb_build_object('status',o.status,'expires',(select expires from gp_members where id=o.member)); end $$;
+
+-- Solo para el servidor (Edge Function mp-checkout): arma la orden de pago y devuelve el token de MP del gimnasio.
+drop function if exists gp__mp_order(text,text,uuid,uuid);
+create or replace function gp__mp_order(p_token text,p_kind text,p_member uuid,p_plan uuid,p_items jsonb default null) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare k gp_tokens; quien text; m gp_members; l gp_plans; t text; a numeric; ti text; o uuid; ki jsonb; begin
+  select * into k from gp_tokens where hash=encode(digest(coalesce(p_token,''),'sha256'),'hex') and until>now(); if k.hash is null then return jsonb_build_object('error','Tu sesión venció. Volvé a entrar.'); end if;
+  if p_kind not in('cuota','saldo','kiosco') then return jsonb_build_object('error','Pago no válido.'); end if;
+  if p_kind='kiosco' then -- venta del kiosco: la cobra recepción o el dueño; el socio es opcional
+    if k.member is not null then return jsonb_build_object('error','Pago no válido.'); end if;
+    if k.staff is null then quien:='Dueño'; else select name into quien from gp_staff where id=k.staff and active and role in('dueno','recepcion'); if quien is null then return jsonb_build_object('error','No tenés permiso para cobrar.'); end if; end if;
+    if p_member is not null then select * into m from gp_members where id=p_member and gym=k.gym; if m.id is null then return jsonb_build_object('error','No encontramos al socio.'); end if; end if;
+    select mp_token into t from gp_gym_secrets where gym=k.gym; if t is null then return jsonb_build_object('error','El gimnasio todavía no conectó Mercado Pago.'); end if;
+    if (select count(*) from gp_mp_orders where gym=k.gym and created>now()-interval '1 hour')>=60 then return jsonb_build_object('error','Se pidieron muchos pagos seguidos. Probá en un rato.'); end if;
+    ki:=gp__kio(k.gym,p_items,false); if ki?'error' then return ki; end if;
+    insert into gp_mp_orders(gym,member,kind,amount,title,by_name,items) values(k.gym,m.id,'kiosco',(ki->>'total')::numeric,left('Kiosco: '||(ki->>'title'),250),quien,ki->'items') returning id into o;
+    return jsonb_build_object('order',o,'gym',k.gym,'amount',(ki->>'total')::numeric,'title',left('Kiosco: '||(ki->>'title'),250),'gym_name',(select name from gp_gyms where id=k.gym),'member_name',m.name,'token',t); end if;
+  if k.member is not null then select * into m from gp_members where id=k.member; quien:='Socio desde la app';
+  else if k.staff is null then quien:='Dueño'; else select name into quien from gp_staff where id=k.staff and active and role in('dueno','recepcion'); if quien is null then return jsonb_build_object('error','No tenés permiso para cobrar.'); end if; end if;
+    select * into m from gp_members where id=p_member and gym=k.gym; end if;
+  if m.id is null then return jsonb_build_object('error','No encontramos al socio.'); end if;
+  select mp_token into t from gp_gym_secrets where gym=k.gym; if t is null then return jsonb_build_object('error','El gimnasio todavía no conectó Mercado Pago.'); end if;
+  if m.status='baja' then return jsonb_build_object('error','Está dado de baja.'); end if;
+  if (select count(*) from gp_mp_orders where gym=k.gym and created>now()-interval '1 hour')>=60 or (select count(*) from gp_mp_orders where member=m.id and created>now()-interval '1 hour')>=10 then return jsonb_build_object('error','Se pidieron muchos pagos seguidos. Probá en un rato.'); end if;
+  if p_kind='saldo' then if m.debt<=0 then return jsonb_build_object('error','No tiene saldo pendiente.'); end if; a:=m.debt; ti:='Saldo pendiente';
+  else select * into l from gp_plans where id=case when k.member is null then coalesce(p_plan,m.plan) else m.plan end and gym=k.gym and active;
+    if l.id is null then return jsonb_build_object('error',case when k.member is null then 'Primero hay que asignarle un plan.' else 'Pedí en recepción que te asignen un plan.' end); end if;
+    if l.price<=0 then return jsonb_build_object('error','Ese plan no tiene precio cargado.'); end if; a:=l.price; ti:=l.name; end if;
+  insert into gp_mp_orders(gym,member,kind,plan,amount,title,by_name) values(k.gym,m.id,p_kind,l.id,a,ti,quien) returning id into o;
+  return jsonb_build_object('order',o,'gym',k.gym,'amount',a,'title',ti,'gym_name',(select name from gp_gyms where id=k.gym),'member_name',m.name,'token',t); end $$;
+
+-- Solo para el servidor (Edge Function mp-webhook).
+create or replace function gp__mp_token(p_gym uuid) returns text language sql stable security definer set search_path=public,extensions as $$ select mp_token from gp_gym_secrets where gym=p_gym $$;
+
+-- Solo para el servidor: aplica un pago que Mercado Pago confirmó. Si llega dos veces, la segunda no hace nada.
+create or replace function gp__mp_apply(p_order uuid,p_gym uuid,p_payment text,p_status text,p_amount numeric,p_currency text) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare o gp_mp_orders; m gp_members; l gp_plans; h date:=gp__today(); d0 date; d1 date; begin
+  select * into o from gp_mp_orders where id=p_order and gym=p_gym for update;
+  if o.id is null then return jsonb_build_object('ok',false,'why','No existe esa orden'); end if;
+  if o.status='pagado' then return jsonb_build_object('ok',true,'dup',true); end if;
+  if coalesce(p_status,'')<>'approved' then update gp_mp_orders set status=left(coalesce(p_status,'?'),20) where id=o.id and status<>'revisar'; return jsonb_build_object('ok',true,'status',p_status); end if;
+  if exists(select 1 from gp_mp_orders where payment_id=p_payment and id<>o.id) then return jsonb_build_object('ok',false,'why','Ese pago ya se usó en otra orden'); end if;
+  if coalesce(p_currency,'')<>'ARS' or p_amount is null or p_amount<o.amount then update gp_mp_orders set status='revisar',payment_id=p_payment where id=o.id; return jsonb_build_object('ok',true,'status','revisar'); end if;
+  if o.kind='kiosco' then -- el stock se descuenta cuando Mercado Pago confirma
+    update gp_products p set stock=p.stock-(x->>'q')::int from jsonb_array_elements(o.items) x where p.id=(x->>'p')::uuid and p.gym=o.gym;
+    insert into gp_moves(gym,day,kind,cat,method,amount,member,note,by_name,meta) values(o.gym,h,'in','Kiosco','Mercado Pago',o.amount,o.member,left(substr(o.title,9)||'. Pago online '||p_payment,300),'Mercado Pago',jsonb_build_object('items',o.items,'mp',p_payment));
+    update gp_mp_orders set status='pagado',payment_id=p_payment,paid=now() where id=o.id; return jsonb_build_object('ok',true,'status','pagado'); end if;
+  select * into m from gp_members where id=o.member for update;
+  if o.kind='cuota' then select * into l from gp_plans where id=o.plan;
+    if l.id is null then update gp_mp_orders set status='revisar',payment_id=p_payment where id=o.id; return jsonb_build_object('ok',true,'status','revisar'); end if;
+    if l.unit='mes' then d0:=case when m.expires>=h then m.expires else h end; d1:=(d0+make_interval(months=>l.qty))::date;
+    else d0:=case when m.expires>=h then m.expires else h-1 end; d1:=d0+l.qty; end if;
+    insert into gp_moves(gym,day,kind,cat,method,amount,member,plan,note,by_name,meta) values(o.gym,h,'in','Cuota','Mercado Pago',o.amount,m.id,l.id,'Pago online '||p_payment,'Mercado Pago',jsonb_build_object('prev',m.expires,'new',d1,'debt',0,'mp',p_payment));
+    update gp_members set expires=d1,plan=l.id,status='activo',left_day=null where id=m.id;
+  else insert into gp_moves(gym,day,kind,cat,method,amount,member,note,by_name,meta) values(o.gym,h,'in','Pago de deuda','Mercado Pago',o.amount,m.id,'Pago online '||p_payment,'Mercado Pago',jsonb_build_object('mp',p_payment));
+    update gp_members set debt=greatest(0,debt-o.amount) where id=m.id; end if;
+  update gp_mp_orders set status='pagado',payment_id=p_payment,paid=now() where id=o.id; return jsonb_build_object('ok',true,'status','pagado'); end $$;
+
+-- Carga inicial: el dueño pega su Excel y entran todos los socios de una. Devuelve cuántos entraron y cuáles no, con el motivo.
+-- Los socios importados no tienen clave para la app: se la dan desde su ficha (Clave nueva) cuando la quieran.
+create or replace function gp_adm_import(p_token text,p_rows jsonb) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; r jsonb; i int:=0; ok int:=0; sk jsonb:='[]'; ph text; dn text; pl uuid; e text; d numeric; begin select * into w from gp__adm(p_token,'{dueno}');
+  if jsonb_typeof(p_rows) is distinct from 'array' or jsonb_array_length(p_rows)>500 then return jsonb_build_object('error','Mandá hasta 500 socios por vez.'); end if;
+  for r in select x from jsonb_array_elements(p_rows) x loop i:=i+1; e:=null; pl:=null; ph:=gp__phone(r->>'phone'); dn:=gp__dni(r->>'dni');
+    if length(trim(coalesce(r->>'name',''))) not between 2 and 60 then e:='Falta el nombre.';
+    elsif length(ph) not between 8 and 15 then e:='Falta el celular o está incompleto.';
+    elsif exists(select 1 from gp_members where gym=w.gym and phone=ph) then e:='Ya hay un socio con ese celular.';
+    elsif dn is not null and exists(select 1 from gp_members where gym=w.gym and gp__dni(info->>'dni')=dn) then e:='Ya hay un socio con ese DNI.'; end if;
+    if e is null then begin
+      if coalesce(r->>'plan','')<>'' then select id into pl from gp_plans where gym=w.gym and id::text=r->>'plan'; end if;
+      d:=round(coalesce(nullif(r->>'debt','')::numeric,0),2); if d<0 or d>99999999 then d:=0; end if;
+      insert into gp_members(gym,phone,name,key_hash,info,plan,expires,debt) values(w.gym,ph,trim(r->>'name'),crypt(encode(gen_random_bytes(12),'hex'),gen_salt('bf')),
+        jsonb_strip_nulls(jsonb_build_object('dni',left(r->>'dni',20),'birth',(nullif(r->>'birth','')::date)::text,'email',left(nullif(r->>'email',''),120),'note',left(nullif(r->>'note',''),600))),
+        pl,nullif(r->>'expires','')::date,d);
+    exception when others then e:='Revisá las fechas y montos de esa fila.'; end; end if;
+    if e is null then ok:=ok+1; else sk:=sk||jsonb_build_array(jsonb_build_object('i',coalesce(r->>'i',i::text),'name',left(r->>'name',60),'error',e)); end if;
+  end loop; return jsonb_build_object('ok',ok,'skip',sk); end $$;
+
+-- Kiosco: productos con precio y stock. Cada venta es un ingreso de caja (rubro Kiosco) con el detalle en meta.items.
+create table if not exists gp_products(id uuid primary key default gen_random_uuid(), gym uuid not null references gp_gyms on delete cascade, name text not null, price numeric(12,2) not null default 0 check(price>=0),
+  cost numeric(12,2) check(cost>=0), stock int not null default 0, min int not null default 3 check(min>=0), active boolean not null default true, created timestamptz not null default now());
+create unique index if not exists gp_products_nombre on gp_products(gym,lower(name));
+-- Entradas de mercadería y ajustes (rotura, vencido). Las ventas quedan en gp_moves.
+create table if not exists gp_stock(id uuid primary key default gen_random_uuid(), gym uuid not null references gp_gyms on delete cascade, product uuid not null references gp_products on delete cascade, at timestamptz not null default now(),
+  qty int not null, why text, by_name text, move uuid references gp_moves on delete set null);
+create index if not exists gp_stock_i on gp_stock(gym,at desc);
+alter table gp_products enable row level security; alter table gp_stock enable row level security;
+
+-- Revisa la lista de productos de una venta: [{id,q}]. Devuelve el total y el detalle, o un error.
+create or replace function gp__kio(p_gym uuid,p_items jsonb,p_lock boolean) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare r record; t numeric:=0; it jsonb:='[]'; n int:=0; begin
+  if jsonb_typeof(p_items) is distinct from 'array' or jsonb_array_length(p_items) not between 1 and 30 then return jsonb_build_object('error','Elegí al menos un producto.'); end if;
+  if exists(select 1 from jsonb_array_elements(p_items) x where jsonb_typeof(x)<>'object' or coalesce(x->>'id','')!~'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' or coalesce(x->>'q','')!~'^[0-9]{1,3}$') then return jsonb_build_object('error','Revisá los productos.'); end if;
+  for r in select p.*,q.q from (select (x->>'id')::uuid id,sum((x->>'q')::int) q from jsonb_array_elements(p_items) x group by 1) q left join gp_products p on p.id=q.id and p.gym=p_gym order by p.name loop
+    if r.name is null or not r.active then return jsonb_build_object('error','Ese producto ya no está a la venta.'); end if;
+    if r.q is null or r.q<1 or r.q>99 then return jsonb_build_object('error','Revisá las cantidades.'); end if;
+    if r.stock<r.q then return jsonb_build_object('error','No alcanza el stock de '||r.name||': quedan '||greatest(r.stock,0)||'.'); end if;
+    if r.price<=0 then return jsonb_build_object('error',r.name||' no tiene precio cargado.'); end if;
+    if p_lock then perform 1 from gp_products where id=r.id for update; end if;
+    t:=t+r.price*r.q; n:=n+r.q; it:=it||jsonb_build_array(jsonb_build_object('p',r.id,'name',r.name,'q',r.q,'price',r.price));
+  end loop;
+  return jsonb_build_object('total',t,'items',it,'title',(select string_agg((x->>'q')||' '||(x->>'name'),', ') from jsonb_array_elements(it) x)); end $$;
+
+-- Alta y edición de productos. Solo el dueño. El stock inicial se carga al crear; después se mueve con gp_adm_stock.
+create or replace function gp_adm_product(p_token text,p jsonb) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; i uuid; n text:=trim(coalesce(p->>'name','')); pr numeric; co numeric; mi int; sk int; begin select * into w from gp__adm(p_token,'{dueno}');
+  if length(n) not between 2 and 60 then return jsonb_build_object('error','Escribí el nombre del producto.'); end if;
+  begin pr:=round((p->>'price')::numeric,2); co:=round(nullif(p->>'cost','')::numeric,2); mi:=coalesce(nullif(p->>'min','')::int,3); sk:=coalesce(nullif(p->>'stock','')::int,0);
+  exception when others then return jsonb_build_object('error','Revisá los números.'); end;
+  if pr is null or pr<=0 or pr>99999999 then return jsonb_build_object('error','Escribí el precio de venta.'); end if;
+  if co<0 or co>99999999 or mi<0 or mi>9999 or sk<0 or sk>99999 then return jsonb_build_object('error','Revisá los números.'); end if;
+  if exists(select 1 from gp_products where gym=w.gym and lower(name)=lower(n) and id::text<>coalesce(p->>'id','')) then return jsonb_build_object('error','Ya hay un producto con ese nombre.'); end if;
+  if coalesce(p->>'id','')='' then
+    if (select count(*) from gp_products where gym=w.gym)>=500 then return jsonb_build_object('error','Llegaste al máximo de 500 productos.'); end if;
+    insert into gp_products(gym,name,price,cost,min,stock) values(w.gym,n,pr,co,mi,sk) returning id into i;
+    if sk>0 then insert into gp_stock(gym,product,qty,why,by_name) values(w.gym,i,sk,'Stock inicial',w.who); end if;
+  else update gp_products set name=n,price=pr,cost=co,min=mi,active=coalesce((p->>'active')::boolean,active) where id::text=p->>'id' and gym=w.gym returning id into i;
+    if i is null then return jsonb_build_object('error','No encontramos ese producto.'); end if; end if;
+  return jsonb_build_object('id',i); end $$;
+
+-- Entró mercadería (suma) o ajuste (resta, solo el dueño y con motivo). Si se carga lo que costó, queda el gasto en la caja.
+create or replace function gp_adm_stock(p_token text,p_product uuid,p_qty int,p_cost numeric,p_method text,p_note text) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; p gp_products; mv uuid; begin select * into w from gp__adm(p_token,'{dueno,recepcion}');
+  select * into p from gp_products where id=p_product and gym=w.gym for update; if p.id is null then return jsonb_build_object('error','No encontramos ese producto.'); end if;
+  if p_qty is null or p_qty=0 or abs(p_qty)>9999 then return jsonb_build_object('error','Escribí la cantidad.'); end if;
+  if p_qty<0 and w.role<>'dueno' then raise exception 'PERMISO'; end if;
+  if p_qty<0 and length(trim(coalesce(p_note,'')))<3 then return jsonb_build_object('error','Escribí el motivo del ajuste.'); end if;
+  if p_cost is not null and (p_cost<0 or p_cost>99999999 or p_qty<0) then return jsonb_build_object('error','Revisá lo que costó.'); end if;
+  if coalesce(p_cost,0)>0 then insert into gp_moves(gym,day,kind,cat,method,amount,note,by_name,cash,meta) values(w.gym,gp__today(),'out','Mercadería',left(coalesce(p_method,'Efectivo'),30),round(p_cost,2),
+      left(p_qty||' '||p.name||coalesce('. '||nullif(trim(p_note),''),''),300),w.who,(select id from gp_cash where gym=w.gym and closed is null),jsonb_build_object('stock',jsonb_build_object('p',p.id,'q',p_qty))) returning id into mv; end if;
+  update gp_products set stock=stock+p_qty,cost=case when coalesce(p_cost,0)>0 then round(p_cost/p_qty,2) else cost end where id=p.id;
+  insert into gp_stock(gym,product,qty,why,by_name,move) values(w.gym,p.id,p_qty,left(coalesce(nullif(trim(p_note),''),case when p_qty>0 then 'Entró mercadería' else 'Ajuste' end),200),w.who,mv);
+  return jsonb_build_object('stock',p.stock+p_qty); end $$;
+
+-- Venta en recepción: descuenta el stock y deja el ingreso en la caja del día. El socio es opcional.
+create or replace function gp_adm_sale(p_token text,p_items jsonb,p_method text,p_member uuid,p_note text) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; k jsonb; x jsonb; i uuid; begin select * into w from gp__adm(p_token,'{dueno,recepcion}');
+  if coalesce(p_method,'') not in('Efectivo','Transferencia','Mercado Pago','Tarjeta') then return jsonb_build_object('error','Elegí cómo pagó.'); end if;
+  if p_member is not null and not exists(select 1 from gp_members where id=p_member and gym=w.gym) then return jsonb_build_object('error','No encontramos al socio.'); end if;
+  k:=gp__kio(w.gym,p_items,true); if k?'error' then return k; end if;
+  for x in select * from jsonb_array_elements(k->'items') loop update gp_products set stock=stock-(x->>'q')::int where id=(x->>'p')::uuid; end loop;
+  insert into gp_moves(gym,day,kind,cat,method,amount,member,note,by_name,cash,meta) values(w.gym,gp__today(),'in','Kiosco',p_method,(k->>'total')::numeric,p_member,left(k->>'title'||coalesce('. '||nullif(trim(p_note),''),''),300),w.who,
+    (select id from gp_cash where gym=w.gym and closed is null),jsonb_build_object('items',k->'items')) returning id into i;
+  return jsonb_build_object('id',i,'total',(k->>'total')::numeric,'low',(select coalesce(jsonb_agg(name order by name),'[]') from gp_products where gym=w.gym and active and stock<=min and id in(select (y->>'p')::uuid from jsonb_array_elements(k->'items') y))); end $$;
+
 do $$ declare f record; begin
   for f in select p.oid::regprocedure s,p.proname n from pg_proc p join pg_namespace ns on ns.oid=p.pronamespace where ns.nspname='public' and p.proname like 'gp\_%' loop
     execute 'revoke all on function '||f.s||' from public,anon,authenticated';
     if f.n not like 'gp\_\_%' and f.n<>'gp_nuevo_gimnasio' then execute 'grant execute on function '||f.s||' to anon,authenticated'; end if;
   end loop; end $$;
-revoke all on gp_plans,gp_staff,gp_cash,gp_moves,gp_visits,gp_classes,gp_books,gp_gyms,gp_members,gp_tokens,gp_machines,gp_sessions,gp_uses,gp_shares from anon,authenticated;
+revoke all on gp_plans,gp_staff,gp_cash,gp_moves,gp_visits,gp_classes,gp_books,gp_gyms,gp_members,gp_tokens,gp_machines,gp_sessions,gp_uses,gp_shares,gp_gym_secrets,gp_mp_orders,gp_products,gp_stock from anon,authenticated;
+-- Las funciones gp__mp_* solo las usa el servidor (Edge Functions de Mercado Pago).
+grant execute on function gp__mp_order(text,text,uuid,uuid,jsonb),gp__mp_token(uuid),gp__mp_apply(uuid,uuid,text,text,numeric,text) to service_role;
 
 -- Cambiá los tres datos, sacale los dos guiones del principio y ejecutá esta línea por cada gimnasio:
 -- select gp_nuevo_gimnasio('Nombre del gimnasio','codigo-corto','clave-larga-del-dueño');
+
+
+-- ===== Videos de máquinas (igual que migraciones/2026-12-30_videos_de_maquinas.sql) =====
+
+alter table gp_machines add column if not exists video text;
+
+-- Bucket público de solo lectura: nadie sube directo, solo la Edge Function con la clave de servicio.
+insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
+values('gp-videos','gp-videos',true,52428800,array['video/mp4','video/quicktime','video/webm','video/3gpp','video/x-m4v'])
+on conflict(id) do update set public=true,file_size_limit=excluded.file_size_limit,allowed_mime_types=excluded.allowed_mime_types;
+
+-- Alta y edición de máquinas, ahora con video. p_video null = no tocar; '' = sacar el video.
+drop function if exists gp_adm_machine(text,uuid,text,text,boolean);
+create or replace function gp_adm_machine(p_token text,p_id uuid,p_name text,p_muscle text,p_active boolean,p_video text default null) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; v text:=nullif(trim(coalesce(p_video,'')),''); begin select * into w from gp__adm(p_token,'{dueno,profe}');
+  if v is not null and (v!~'^https://[^\s<>"'']+$' or length(v)>500) then return jsonb_build_object('error','El link del video tiene que empezar con https://'); end if;
+  if p_id is null then insert into gp_machines(gym,name,muscle,video) values(w.gym,left(trim(p_name),60),p_muscle,v);
+  else update gp_machines set name=left(trim(p_name),60),muscle=p_muscle,active=p_active,video=case when p_video is null then video else v end where id=p_id and gym=w.gym; end if; return '{}'; end $$;
+
+-- Videos de las máquinas del gimnasio del socio: {id: link}.
+create or replace function gp_videos(p_token text) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; begin select * into w from gp__who(p_token,false);
+  return (select coalesce(jsonb_object_agg(id,video),'{}') from gp_machines where gym=w.gym and active and video is not null); end $$;
+
+-- Lo mismo para el panel (dueño, recepción y profe).
+create or replace function gp_adm_videos(p_token text) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; begin select * into w from gp__adm(p_token,'{dueno,recepcion,profe}');
+  return (select coalesce(jsonb_object_agg(id,video),'{}') from gp_machines where gym=w.gym and video is not null); end $$;
+
+-- Solo para la Edge Function video-subir: revisa que la sesión sea del dueño o un profe y que la máquina sea de su gimnasio.
+create or replace function gp__video_ok(p_token text,p_machine uuid) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare w record; old text; begin select * into w from gp__adm(p_token,'{dueno,profe}');
+  select video into old from gp_machines where id=p_machine and gym=w.gym;
+  if not found then return jsonb_build_object('error','No encontramos esa máquina.'); end if;
+  return jsonb_build_object('gym',w.gym,'old',old); end $$;
+create or replace function gp__video_set(p_machine uuid,p_gym uuid,p_url text) returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+begin update gp_machines set video=p_url where id=p_machine and gym=p_gym; return '{}'; end $$;
+
+-- Permisos (igual que en gympro_nube.sql)
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure s,p.proname n from pg_proc p join pg_namespace ns on ns.oid=p.pronamespace where ns.nspname='public' and p.proname like 'gp\_%' loop
+    execute 'revoke all on function '||f.s||' from public,anon,authenticated';
+    if f.n not like 'gp\_\_%' and f.n<>'gp_nuevo_gimnasio' then execute 'grant execute on function '||f.s||' to anon,authenticated'; end if;
+  end loop; end $$;
+revoke all on gp_plans,gp_staff,gp_cash,gp_moves,gp_visits,gp_classes,gp_books,gp_gyms,gp_members,gp_tokens,gp_machines,gp_sessions,gp_uses,gp_shares,gp_gym_secrets,gp_mp_orders,gp_products,gp_stock from anon,authenticated;
+grant execute on function gp__mp_order(text,text,uuid,uuid,jsonb),gp__mp_token(uuid),gp__mp_apply(uuid,uuid,text,text,numeric,text) to service_role;
+grant execute on function gp__video_ok(text,uuid),gp__video_set(uuid,uuid,text) to service_role;
