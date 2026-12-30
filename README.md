@@ -87,3 +87,10 @@ Si la base ya existía, pegar en Supabase > SQL Editor > Run, en este orden: `mi
 ## Librerías incluidas
 - [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4 (licencia MIT, Kazuhiko Arase): dibuja los QR.
 - [jsQR](https://github.com/cozmo/jsQR) 1.4.0 (licencia Apache 2.0, Cosmo Wolfe): lee QR cuando el navegador no trae lector propio.
+
+## Reloj automático para entrenar
+- En **Hoy**, debajo de las máquinas, el socio pone cuánto dura **cada serie**, el **descanso**, las **series por máquina** y el tiempo para **cambiar de máquina**. Queda guardado en su perfil para la próxima.
+- Toca **Empezar con reloj** una sola vez: hay 10 segundos para prepararse y después el reloj alterna serie y descanso solo, y pasa a la máquina siguiente sin tocar nada. Suena y vibra en cada cambio, y hace tres pitidos cortos antes de que arranque cada serie.
+- Cada serie se anota sola con las repeticiones y el peso que se ven en pantalla. Se corrigen con **Corregir series y repeticiones** o al terminar.
+- Si la pantalla se apaga, al volver el reloj se pone al día. Donde el navegador lo permite, la pantalla no se apaga mientras corre.
+- El interruptor **Reloj automático** apagado vuelve al modo anterior, con un botón por serie.
