@@ -94,3 +94,10 @@ Si la base ya existía, pegar en Supabase > SQL Editor > Run, en este orden: `mi
 - Cada serie se anota sola con las repeticiones y el peso que se ven en pantalla. Se corrigen con **Corregir series y repeticiones** o al terminar.
 - Si la pantalla se apaga, al volver el reloj se pone al día. Donde el navegador lo permite, la pantalla no se apaga mientras corre.
 - El interruptor **Reloj automático** apagado vuelve al modo anterior, con un botón por serie.
+
+## Elegir músculos y portada
+
+- El maniquí para elegir músculos ocupa casi toda la pantalla y se ve de a un lado por vez: arriba hay dos botones, "De frente" y "De espalda", con un numerito de cuántos músculos elegiste de cada lado.
+- El toque es más tolerante: si el dedo cae cerca de un músculo (unos 30 píxeles), marca el más cercano. Al tocar vibra y avisa "Pecho: sumado" o "lo sacaste".
+- Los músculos elegidos quedan abajo como botones rojos; tocando uno se saca. La lista completa sigue en "O elegí de la lista".
+- La entrada tiene de nuevo la foto de portada que puso el dueño (embebida en el archivo como `PORTADA`), con el nombre del gimnasio encima y las pestañas "Soy socio" / "Soy del gimnasio".
