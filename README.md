@@ -8,7 +8,7 @@ App para gimnasios: un mismo sistema para varios gimnasios clientes.
 - `index.html` — versión anterior.
 - `gympro_nube.sql` — esquema de la base de datos en la nube (para una base nueva, ya incluye QR y Mercado Pago).
 - `migraciones/` — cambios para una base que ya está andando. Se pegan en orden en Supabase > SQL Editor.
-- `supabase/functions/` — funciones del servidor para cobrar con Mercado Pago (`mp-checkout` y `mp-webhook`).
+- `supabase/functions/` — funciones del servidor: cobrar con Mercado Pago (`mp-checkout` y `mp-webhook`) y subir videos de máquinas (`video-subir`).
 - `prompts-videos.html` — prompts para videos de marketing.
 - `imagenes/` — imágenes de referencia.
 
@@ -38,6 +38,7 @@ Cada gimnasio cobra en su propia cuenta de Mercado Pago (Checkout Pro). La plata
    supabase link --project-ref TU-PROYECTO
    supabase functions deploy mp-checkout --no-verify-jwt
    supabase functions deploy mp-webhook --no-verify-jwt
+   supabase functions deploy video-subir --no-verify-jwt
    ```
    `--no-verify-jwt` hace falta porque Mercado Pago llama al webhook sin sesión. Las dos funciones validan todo contra la base.
 3. **Opcional:** `supabase secrets set APP_URL=https://dirección-de-la-app` si querés que después de pagar el socio vuelva siempre a esa dirección (si no, vuelve a la página desde donde pagó).
@@ -82,7 +83,7 @@ Sección nueva para el dueño y recepción. El dueño carga cada producto con pr
 - El botón de cobrar la cuota con QR en recepción aparece solo si el socio tiene plan.
 
 ### Cómo activarlo
-Si la base ya existía, pegar en Supabase > SQL Editor > Run, en este orden: `migraciones/2026-12-18_qr_y_mercadopago.sql` (si todavía no se corrió), `migraciones/2026-12-28_dni_e_importacion.sql` y después `migraciones/2026-12-28_kiosco.sql`. Se pueden correr más de una vez y no borran datos. Para cobrar el kiosco con QR hay que volver a publicar la función `mp-checkout` (acepta el tipo de pago kiosco); `mp-webhook` no cambia.
+Si la base ya existía, pegar en Supabase > SQL Editor > Run, en este orden: `migraciones/2026-12-18_qr_y_mercadopago.sql` (si todavía no se corrió), `migraciones/2026-12-28_dni_e_importacion.sql` después `migraciones/2026-12-28_kiosco.sql` y por último `migraciones/2026-12-30_videos_de_maquinas.sql`. Se pueden correr más de una vez y no borran datos. Para cobrar el kiosco con QR hay que volver a publicar la función `mp-checkout` (acepta el tipo de pago kiosco); `mp-webhook` no cambia.
 
 ## Librerías incluidas
 - [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4 (licencia MIT, Kazuhiko Arase): dibuja los QR.
@@ -101,3 +102,10 @@ Si la base ya existía, pegar en Supabase > SQL Editor > Run, en este orden: `mi
 - El toque es más tolerante: si el dedo cae cerca de un músculo (unos 30 píxeles), marca el más cercano. Al tocar vibra y avisa "Pecho: sumado" o "lo sacaste".
 - Los músculos elegidos quedan abajo como botones rojos; tocando uno se saca. La lista completa sigue en "O elegí de la lista".
 - La entrada tiene de nuevo la foto de portada que puso el dueño (embebida en el archivo como `PORTADA`), con el nombre del gimnasio encima y las pestañas "Soy socio" / "Soy del gimnasio".
+
+## Progreso, plan del mes y videos de máquinas
+
+- **Cómo vas mejorando** (Historial del socio): barras con las series de cada semana de las últimas 8, y el mejor peso de cada máquina desde la primera vez hasta la última, con una línea que muestra cómo subió.
+- **Plan del mes** (pantalla Hoy): el mes se divide en 4 semanas que se repiten: 1 base, 2 más repeticiones (+2 por serie), 3 subir carga (+5%), 4 semana liviana (−15%). El peso de cada máquina ya viene puesto según la semana, a partir del mejor peso reciente sin contar las semanas livianas, así que mes a mes la carga sube. El socio lo puede apagar.
+- **Video de cómo se usa cada máquina**: en el panel, Entrenamiento > cada máquina > "Subir video de cómo se usa". Se puede pegar un link (YouTube, Instagram, TikTok, Drive) o subir un video del celular de hasta 50 MB. El socio ve el botón "▶ Video" en sus máquinas de hoy y "▶ Ver cómo se usa" mientras entrena.
+  - En la nube los archivos van al bucket público `gp-videos` por la función `video-subir` (hay que correr la migración del 30/12 y publicar la función). En modo prueba el video queda guardado solo en ese celular.
